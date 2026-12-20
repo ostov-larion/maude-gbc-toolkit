@@ -1,0 +1,67 @@
+******************************************************************************
+*** Compact hex-backed ROM image and image-CFG regression tests.
+******************************************************************************
+
+load ../maude/gbc-cfg-image.maude .
+
+mod ROM-IMAGE-PROOF is
+  including GBC-CFG-IMAGE .
+  sort ProofState .
+  subsort SM83Analysis < ProofState .
+  op goal : Bool -> ProofState [ctor] .
+  op proved : -> ProofState [ctor] .
+  rl [goal-true] : goal(true) => proved [narrowing] .
+
+  op imageRom : -> GBImage .
+  eq imageRom = gbImageFromHex(
+    "c3 06 00 00 00 00 3e 42 18 02 00 00 00 00 00 00") .
+
+  op imageLoopRom : -> GBImage .
+  eq imageLoopRom = gbImageFromHex("18 fe") .
+
+  op imageChecks : -> Bool .
+  eq imageChecks =
+    gbImageValid(imageRom) == true
+    and gbImageLen(imageRom) == 16
+    and gbImageAt(imageRom, 0) == 195
+    and gbImageAt(imageRom, 6) == 62
+    and gbImageAt(imageRom, 99) == 0
+    and gbImageWordLE(imageRom, 1) == 6
+    and gbImageBytes(imageRom, 6, 3) == parseHex("3e 42 18") .
+
+  op imageDecodeChecks : -> Bool .
+  eq imageDecodeChecks =
+    smInstrFile(sm83ImageDecodeOne(imageRom, 6, 6, 1)) == 6
+    and smInstrCpu(sm83ImageDecodeOne(imageRom, 6, 6, 1)) == 6
+    and smInstrBank(sm83ImageDecodeOne(imageRom, 6, 6, 1)) == 1
+    and smSpecName(smInstrSpec(sm83ImageDecodeOne(imageRom, 6, 6, 1)))
+        == "LD A,d8"
+    and smInstrBytes(sm83ImageDecodeOne(imageRom, 6, 6, 1))
+        == parseHex("3e 42") .
+
+  op imageAnalysis : -> SM83Analysis .
+  eq imageAnalysis = sm83ImageAnalyze(imageRom, 0, 256, 0, 8) .
+
+  op imageAnalysisChecks : -> Bool .
+  eq imageAnalysisChecks =
+    smAnalysisSeen(imageAnalysis) =/= smSeenNil
+    and smAnalysisCode(imageAnalysis) =/= smNil
+    and smAnalysisEdges(imageAnalysis) =/= smEdgeNil .
+
+  op imageLoopAnalysis : -> SM83Analysis .
+  eq imageLoopAnalysis = sm83ImageAnalyze(imageLoopRom, 0, 0, 0, 3) .
+
+endm
+
+search [1,1] in ROM-IMAGE-PROOF : goal(imageChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(imageChecks) =>* proved .
+search [1,1] in ROM-IMAGE-PROOF : goal(imageDecodeChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(imageDecodeChecks) =>* proved .
+search [1,1] in ROM-IMAGE-PROOF : goal(imageAnalysisChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(imageAnalysisChecks) =>* proved .
+search [1,1] in ROM-IMAGE-PROOF : goal(
+  smAnalysisSeen(imageLoopAnalysis) ==
+    smSeen(0, 0, 0, smSeenNil)) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(
+  smAnalysisSeen(imageLoopAnalysis) ==
+    smSeen(0, 0, 0, smSeenNil)) =>* proved .

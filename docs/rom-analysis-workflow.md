@@ -24,6 +24,40 @@ cd /home/user/maude-gbc-toolkit/maude
 /home/user/maude-bin/maude gbc-cfg.maude
 ```
 
+### Compact external-ROM source
+
+The legacy `GBStr` API remains useful for small fixtures, but it expands a ROM
+as a recursive byte term and is not the preferred source for a full image.
+`gbc-rom-image.maude` supports two compact `GBImage` representations:
+`gbImageFromHex` stores a normalized hexadecimal `String`, while
+`gbImageFromBinary` keeps the native byte-oriented `String` returned by Maude's
+`FILE` external object. Both paths materialize only the requested small
+`GBStr` decoder window; the binary path does not convert the whole ROM to hex.
+
+For direct binary loading, use `gbc-rom-file.maude` or
+`gbc-rom-cfg-file.maude`:
+
+```sh
+cd /home/user/maude-gbc-toolkit/tests
+MAUDE_LIB=../maude \
+  /home/user/maude-bin/maude -allow-files -no-banner rom-file-tests.maude
+```
+
+The reader receives a filesystem path through `gbRomRead(String)`, opens it
+with the native `FILE` object, reads repeated `getChars` chunks until the
+short/empty EOF reply, closes the handle, and returns
+`gbFileLoaded(GBImage)`. Open and read failures become `gbFileFailed(String)`.
+Because external objects are asynchronous, the command must be `erew`; a
+plain `rew` cannot satisfy the filesystem request. The repository test uses
+both `.gb` and `.gbc` fixtures, including a 65,537-byte file to exercise the
+normal and multi-chunk paths, plus error checks.
+
+A hex or binary probe can then use `gbImageLen(romImage)`,
+`sm83ImageDecodeOne(romImage, file, cpu, bank)`, and
+`sm83ImageAnalyze(romImage, file, cpu, bank, budget)`. The image source removes
+the full-ROM `GBStr` expansion from the CFG path, but analysis is still bounded,
+requires explicit entries, and does not infer code/data or dynamic MBC states.
+
 `gbc-cfg.maude` loads the SM83, banked, header, core, bits and standard-library
 dependencies. The conceptual dependency order is listed below; the exact
 `load` graph in the module files is the source of truth. Loading a higher-level
@@ -40,6 +74,8 @@ gbc-core
   -> gbc-header / gbc-banked
   -> gbc-sm83
   -> gbc-cfg
+  -> gbc-rom-image -> gbc-cfg-image
+  -> gbc-rom-file -> gbc-rom-cfg-file (native FILE source, `erew`)
   -> gbc-sm83-transition (separate `mod`/`rl` layer when state execution is needed)
   -> optional text, graphics, font, music, or game profile
 ```
@@ -93,8 +129,9 @@ For a small stateful execution question, use the separate
 `gbc-sm83-transition.maude` layer. It can fetch through an explicit MBC1
 snapshot and rewrite selected CPU/interrupt/stack/RAM transitions. Its generic
 surface currently covers selected base and 16-bit pair operations,
-`PUSH/POP rr` with AF masking, RST stack/vector effects, and all CB group
-shapes, but legal opcodes outside that
+`SCF`/`CCF`/`CPL`, `PUSH/POP rr` with AF masking, selected conditional
+`CALL`/`RET`, RST stack/vector effects, and all CB group shapes, but legal
+opcodes outside that
 surface are classified as unsupported. Opcode and memory-region dispatch are
 expressed with ordered equations instead of nested conditional ladders. It is
 a bounded proof model, not a replacement for the CFG and not a full emulator.
@@ -143,12 +180,14 @@ tests/run-tests.sh /home/user/maude-bin/maude
 
 The functional suite currently runs 626 obligations twice: once with
 concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
-for 1,252 proof witnesses. The transition suite adds 46 `search` and 45
-`vu-narrow` bounded obligations, for 91 additional witnesses. The separate
-counterexample suite expects three `No solution` results. The validated full
-run has no unexpected no-solution obligations, warnings, or fatal errors. Treat
-these counts as a snapshot of the current suite, not as a universal guarantee
-after local edits.
+for 1,252 proof witnesses. The transition suite adds 59 `search` and 58
+`vu-narrow` bounded obligations, for 117 additional witnesses. The opcode
+coverage suite adds 409 queries in each mode, including 20 inventory checks and
+399 generic-base/CB dispatch witnesses. The image suite adds 4 queries in each
+mode for compact image access and image-backed CFG. The separate counterexample
+suite expects three `No solution` results. The validated full run has no unexpected
+no-solution obligations, warnings, or fatal errors. Treat these counts as a
+snapshot of the current suite, not as a universal guarantee after local edits.
 
 ### Independent Tetris probe
 

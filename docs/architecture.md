@@ -69,9 +69,39 @@ inferred from bytes.
 | `gbc-music.maude` | APU events, notes and MIDI baseline |
 | `gbc-music-profile.maude` | explicit engine command tables, rows, layouts and compression |
 | `gbc-font.maude` | BDF/PSF/raw font parsing and tile insertion |
+| `gbc-rom-image.maude` | compact hex or native-binary ROM image with bounded byte windows |
+| `gbc-cfg-image.maude` | image-backed explicit-entry CFG adapter |
+| `gbc-rom-file.maude` | Maude `FILE` external-object binary ROM reader |
+| `gbc-rom-cfg-file.maude` | binary reader plus image-backed CFG dependencies |
 
 Music and graphics profiles are intentionally explicit. A byte pattern that
 resembles a note, pointer, or compressed stream does not select a profile.
+
+### Binary ROM source
+
+`gbc-rom-file.maude` is the direct filesystem path for binary `.gb`/`.gbc`
+inputs. It uses Maude's native `FILE` external object protocol: `openFile`,
+`openedFile`, repeated `getChars`/`gotChars`, `closeFile`/`closedFile`, and
+`fileError`. A full-size chunk requests another read; a short reply, including
+an empty reply at exact EOF, closes the handle. The bytes remain in a native
+`String`-backed `gbBinaryImage`, so the loader does not build a full recursive
+`GBStr`. `gbc-rom-cfg-file.maude` loads the same reader with the image-backed
+CFG dependencies.
+
+External file operations are asynchronous. Run a reader with `erew`, not
+`rew`, and enable the capability explicitly:
+
+```sh
+cd /home/user/maude-gbc-toolkit/tests
+MAUDE_LIB=../maude \
+  /home/user/maude-bin/maude -allow-files -no-banner rom-file-tests.maude
+```
+
+The final configuration contains either `gbFileLoaded(GBImage)` or
+`gbFileFailed(String)`. The image can be observed with `gbRomReadImage` or
+passed to `sm83ImageAnalyze` after the external rewrite has completed. The
+analysis remains bounded and explicit-entry; file loading does not infer
+code/data boundaries, dynamic MBC snapshots, or a complete full-ROM CFG.
 
 ### SM83 layer
 
@@ -158,16 +188,20 @@ physical/CPU/bank provenance in its output.
 obligations. Each former ground assertion is a pair of proof queries:
 concrete BFS `search` and direct term-to-term `vu-narrow`. Additional symbolic
 projection/branch obligations cover variable-bearing invariants. The runner
-currently executes 626 queries in each mode. The transition proof suite adds
-46 `search` and 45 `vu-narrow` bounded system-level obligations, and the
-counterexample suite adds three expected no-solution checks. `tests/run-tests.sh`
-rejects:
+executes 626 functional queries in each mode, 59 transition `search` plus 58
+transition `vu-narrow` obligations, 409 opcode-coverage queries in each mode,
+and 4 compact-image `search` plus 4 compact-image `vu-narrow` obligations. The
+counterexample suite adds three expected no-solution checks.
+`tests/run-tests.sh` also exercises the native binary loader with `.gb` and
+`.gbc` fixtures, a 65,537-byte chunk/EOF file, open-error handling, forced
+read-error handling, and one compact image-backed CFG observation. It rejects:
 
 - missing proof witnesses;
 - no-solution obligations;
 - extra solutions where the bound is one;
 - Maude warnings;
-- fatal errors and stack overflows.
+- fatal errors and stack overflows;
+- failed binary-loader checks.
 
 Large ROM checks are kept separate in `tests/tetris-header.sh`, because the
 copyrighted image is an external input and is not committed to the repository.

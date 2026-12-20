@@ -1,0 +1,14 @@
+******************************************************************************
+***
+***  GBC TOOLKIT -- gbc-rom-cfg-file.maude
+***
+***  Binary FILE reader plus compact image-backed CFG dependencies.
+***
+***  Use `erew gbRomRead("game.gbc") .` with `-allow-files`; the loaded
+***  `GBImage` can then be passed to `sm83ImageAnalyze` and related bounded
+***  CFG operations without constructing a full recursive `GBStr`.
+******************************************************************************
+
+load file.maude .
+load gbc-cfg-image.maude .
+load gbc-rom-file-core.maude .

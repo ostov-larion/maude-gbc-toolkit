@@ -31,9 +31,18 @@ MAUDE_LIB=. maude
 Maude> load gbc-cfg.maude .
 Maude> reduce sm83DisasmRange(parseHex("00 c3 50 01"), 0, 256, 1, 4) .
 
-# 4. Проверить bounded SM83/MBC1 transition layer отдельно
+# 4. Проверить compact GBImage source в Maude
 cd ..
 ulimit -s unlimited
+/home/user/maude-bin/maude -no-banner tests/rom-image-tests.maude
+
+# 5. Прочитать настоящий бинарный .gb/.gbc самим Maude через FILE objects
+cd tests
+MAUDE_LIB=../maude /home/user/maude-bin/maude \
+  -allow-files -no-banner rom-file-tests.maude
+
+# 6. Проверить bounded SM83/MBC1 transition layer отдельно
+cd ..
 /home/user/maude-bin/maude -no-banner maude/gbc-sm83-transition.maude
 ```
 
@@ -45,8 +54,15 @@ ulimit -s unlimited
 
 Для SM83-декодирования, explicit-entry CFG, xrefs, CPU-to-file mapping и
 MBC1 snapshot semantics см. [`docs/sm83.md`](docs/sm83.md) и
-[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Для
-исполняемых bounded-переходов CPU/MBC см. [`docs/transition-model.md`](docs/transition-model.md).
+[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Для внешних
+ROM без разворачивания полного `GBStr` используйте `gbc-rom-image.maude` и
+`gbc-cfg-image.maude`: переданный `GBImage` материализует только малое окно
+байт, нужное текущей инструкции. Для прямого чтения бинарного `.gb/.gbc`
+самим Maude используйте `gbc-rom-file.maude` или `gbc-rom-cfg-file.maude`,
+запускайте `erew` с `-allow-files`; reader использует native `FILE`, chunked
+`getChars`/EOF и возвращает `gbFileLoaded(GBImage)` либо `gbFileFailed`.
+Для исполняемых bounded-переходов
+CPU/MBC см. [`docs/transition-model.md`](docs/transition-model.md).
 Анализ всегда ограничен явными seeds, состояниями и диапазонами: линейный
 sample банка 2/3 не считается доказанным кодом, а глобальной эвристики
 code/data в toolkit нет. Актуальный список незавершённых возможностей —
@@ -76,16 +92,26 @@ gbc-toolkit/
 │   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
+│   ├── gbc-rom-image.maude  compact hex/binary ROM image source
+│   ├── gbc-cfg-image.maude  image-backed bounded CFG adapter
+│   ├── gbc-rom-file.maude   native FILE binary ROM reader
+│   ├── gbc-rom-cfg-file.maude reader plus image-backed CFG path
+│   ├── gbc-rom-file-core.maude shared FILE reader state machine
 │   ├── gbc-sm83-transition.maude
 │   │                         bounded SM83/MBC1 rewrite semantics
 │   └── gbc-dump.maude       bounded token/command dump helpers
-├── data/fonts/              sample BDF, PSF and raw font inputs
 ├── docs/                    architecture, workflows, CFG, ROM and transition notes
 ├── TODO.md                 capability ledger and completion criteria
 └── tests/
     ├── toolkit-tests.maude  626 search + 626 vu-narrow obligations
     ├── transition-proof-tests.maude
-    │                         46 search + 45 vu-narrow obligations
+    │                         59 search + 58 vu-narrow obligations
+    ├── opcode-coverage-tests.maude
+    │                         409 search + 409 vu-narrow obligations
+    ├── rom-image-tests.maude
+    │                         4 search + 4 vu-narrow obligations
+    ├── rom-file-tests.maude  native FILE, chunk/EOF, CFG and error checks
+    ├── fixtures/             synthetic `.gb`/`.gbc` binary loader fixtures
     ├── transition-counterexample-tests.maude
     │                         3 expected no-solution checks
     ├── run-tests.sh         regression runner and warning/error checks
@@ -96,6 +122,8 @@ The foundational load order is:
 
 ```text
 gbc-core → gbc-bits / gbc-num → gbc-header → gbc-banked → gbc-sm83 → gbc-cfg
+                                              ├→ gbc-rom-image → gbc-cfg-image
+                                              ├→ gbc-rom-file / gbc-rom-cfg-file (`erew`, native FILE)
                                               ├→ gbc-sm83-transition (separate mod/rl layer)
                                               └→ optional text, graphics, music, font and patch profiles
 ```
@@ -595,21 +623,28 @@ IME, HALT/STOP, IE/IF, фазу fetch/execute и bounded RAM/stack image.
 * selected 16-bit pair operations: `LD BC/DE/HL/SP,d16`, `INC/DEC rr`,
   `ADD HL,rr`, `PUSH/POP rr` (including AF flag-nibble masking), and `RST
   00/08/10/18/20/28/30/38` stack/vector effects;
-* accumulator `RLCA`/`RRCA`/`RLA`/`RRA`, plus CB rotate/shift, `BIT`, `RES`,
-  `SET`, включая `(HL)` helpers;
+* accumulator `RLCA`/`RRCA`/`RLA`/`RRA`, plus `SCF`, `CCF`, `CPL`, CB
+  rotate/shift, `BIT`, `RES`, `SET`, включая `(HL)` helpers;
 * selected dedicated rules: `NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, `JP`,
-  `CALL`, `RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, `LD (a16),A`;
+  conditional `CALL`/`RET`, unconditional `CALL`/`RET`, `RETI`, `JP (HL)`,
+  `EI`, `DI`, `HALT`, `LD (a16),A`;
 * explicit `unsupported` and `illegal` phase states instead of silently
-  treating every opcode as executable code;
+  treating out-of-domain phases as executable code; the machine-readable base
+  inventory records 143 generic, 102 dedicated, 11 illegal, and 0 unsupported
+  byte values, while the CB inventory covers all 256 second bytes;
 * equation-based opcode dispatch and address-region dispatch, rather than
   nested conditional ladders.
 
 PC advances abstractly by one base byte, two-byte immediate instruction,
-three-byte pair load, or two-byte CB instruction. Timing, bus contention,
-delayed interrupt behavior, complete opcode coverage, PPU/timer/DMA state and
-full dynamic MBC execution are **not** implemented. Proof details and the
-current scope ledger are in [`docs/transition-model.md`](docs/transition-model.md)
-and [`TODO.md`](TODO.md).
+three-byte pair load, or two-byte CB instruction. This is not a cycle model.
+`tests/opcode-coverage-tests.maude` checks the machine-readable inventory and
+exhaustive generic-base/CB dispatch witnesses (409 `search` plus 409
+`vu-narrow` obligations). The model also records explicit contracts for
+`EI`/`DI`, `HALT`/`STOP`, `RETI`, interrupt priority, and the HALT-bug boundary.
+Complete dedicated-instruction semantics, peripheral timing, PPU/timer/DMA
+state, and full dynamic MBC execution remain **not** implemented. Proof details
+and the current scope ledger are in
+[`docs/transition-model.md`](docs/transition-model.md) and [`TODO.md`](TODO.md).
 
 ## 5д. Растровые шрифты (`gbc-font.maude`)
 
@@ -709,7 +744,7 @@ gsAdapt(S, mode)   --- применить режим ко всему набор�
 | 3 | как есть + жирный |
 | 4 | обрезка пустых строк и прижатие к верху 8×8 |
 
-Пример (глиф `!` из `data/fonts/test-mini.bdf`, режим 4):
+Пример (глиф `!` из inline BDF fixture, режим 4):
 
 ```
 ...##...
@@ -765,24 +800,15 @@ gsArt(S, code)          --- арт глифа по коду
 
 ### Образцы шрифтов
 
-В `data/fonts/` лежат небольшие образцы для тестов и ручных опытов:
-
-| файл | формат | происхождение |
-|------|--------|---------------|
-| `test-mini.bdf` | BDF, 3 глифа 8×8 | собственный мини-файл для тестов |
-| `spleen-5x8.bdf` | BDF, 192 глифа | fcambus/spleen (BSD-2-Clause) |
-| `VGA8.F16` | сырой 8×16, 256 глифов | viler-int10h/vga-text-mode-fonts (PC-IBM BIOS) |
-| `vdu.8x16.psf` | PSF1 8×16, 256 глифов | vt887/vdu-8x16-psf |
-
-Внешний Python-скрипт удалён; представленные ранее результаты внешней сверки необходимо воспроизвести независимым эталоном.
+Внешние BDF/PSF/raw-файлы шрифтов не входят в репозиторий. Модуль
+`gbc-font.maude` принимает данные, переданные вызывающим кодом; regression
+fixtures используют небольшой BDF, заданный inline в `tests/toolkit-tests.maude`.
 
 ### Сверка с внешними эталонами
 
-* `spleen-5x8.bdf` → `bdfParse` даёт 192 глифа; арты `A`, `!`, `@`
-  совпадают с рендером PIL 13.0.0 из того же BDF.
-* Ранее заявленное сравнение тайлов с внешней реализацией сейчас не воспроизводится в этом репозитории.
-* `VGA8.F16` через `rawGlyphs(RAW, 8, 16, 0, 256)` и `vdu.8x16.psf`
-  через `psf1Glyphs` дают по 256 глифов, арт `A` верный.
+Внешние шрифтовые образцы и результаты их сверки намеренно не хранятся в
+репозитории. При необходимости такую сверку следует запускать с локальным
+входным файлом и независимым эталоном.
 * `tile2FromGlyph(G, ink)` для `ink = 1, 2, 3` даёт номера цветов
   1, 2, 3 при чтении через `tilePixel` из `gbc-gfx.maude`.
 
@@ -873,12 +899,19 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 
 * `tests/toolkit-tests.maude` содержит 626 `search` и 626 `vu-narrow`
   obligations — всего 1252 proof witnesses. `tests/transition-proof-tests.maude`
-  содержит 46 `search` и 45 `vu-narrow` bounded transition obligations —
-  всего 91 witnesses. Counterexample suite содержит 3 ожидаемых `No solution`.
-  В последней полной проверке warnings и fatal errors — 0.
-* Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG и
-  transition modules загружаются в проверенном workflow; transition layer
-  остаётся отдельной частичной `mod`/`rl` моделью.
+  содержит 59 `search` и 58 `vu-narrow` bounded transition obligations —
+  всего 117 witnesses. `tests/opcode-coverage-tests.maude` содержит 409
+  `search` и 409 `vu-narrow` obligations: 20 inventory checks и 399
+  exhaustive generic-base/CB opcode witnesses. `tests/rom-image-tests.maude`
+  добавляет 4 `search` и 4 `vu-narrow` compact-image/CFG checks.
+  `tests/rom-file-tests.maude` проверяет native FILE loader для `.gb`/`.gbc`,
+  короткий EOF, 65,537-байтовый multi-chunk input, open/read errors и
+  image-backed CFG.
+  Counterexample suite содержит 3 ожидаемых `No solution`. В последней полной
+  проверке warnings и fatal errors — 0.
+* Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG,
+  compact-image и transition modules загружаются в проверенном workflow;
+  transition layer остаётся отдельной частичной `mod`/`rl` моделью.
 * Независимый `tests/tetris-header.sh` для внешнего Tetris DX ROM проходит все
   24 header/full-image/2bpp reachability proof witnesses (12 with each
   concrete `search` and `vu-narrow`).

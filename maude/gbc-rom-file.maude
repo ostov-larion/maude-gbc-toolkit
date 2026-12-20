@@ -1,0 +1,18 @@
+******************************************************************************
+***
+***  GBC TOOLKIT -- gbc-rom-file.maude
+***
+***  Binary ROM reader backed by Maude's FILE external object interface.
+***
+***  Use `erew` (external rewriting) and start Maude with `-allow-files`:
+***
+***    erew gbRomRead("game.gbc") .
+***
+***  The final configuration contains gbFileLoaded(GBImage) or
+***  gbFileFailed(reason). The reader consumes binary data in chunks and
+***  passes the native byte String to the compact GBImage representation.
+******************************************************************************
+
+load file.maude .
+load gbc-rom-image.maude .
+load gbc-rom-file-core.maude .

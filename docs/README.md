@@ -45,14 +45,17 @@ tests/run-tests.sh /home/user/maude-bin/maude
 ```
 
 The first command runs the repository regression suite, including the
-functional suite, bounded transition proofs, and expected counterexamples. The
-second is an independent full-image/header probe for the attached Tetris DX
-image; the ROM is intentionally not stored in the repository.
+functional suite, bounded transition proofs, expected counterexamples, and the
+native Maude `FILE` binary-ROM loader checks. The second is an independent
+full-image/header probe for the attached Tetris DX image; the ROM is
+intentionally not stored in the repository.
 
-The current transition snapshot is 32 concrete `search` plus 31
-`vu-narrow` obligations. See [`transition-model.md`](transition-model.md) for
-its state and opcode boundary, and [`../TODO.md`](../TODO.md) for the nine
-capability gaps tracked by the project.
+The current transition snapshot is 59 concrete `search` plus 58 `vu-narrow`
+obligations. The binary loader is exercised with `.gb` fixtures, including a
+65,537-byte multi-chunk file, and the CFG check consumes the resulting compact
+image. See [`transition-model.md`](transition-model.md) for its state and
+opcode boundary, and [`../TODO.md`](../TODO.md) for the capability gaps tracked
+by the project.
 
 ## Documentation rules
 

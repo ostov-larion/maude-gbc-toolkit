@@ -31,14 +31,17 @@ The current regression snapshot is:
 | Suite | Result |
 |---|---:|
 | `tests/toolkit-tests.maude` | 626 `search` + 626 `vu-narrow` = 1,252 proof witnesses |
-| `tests/transition-proof-tests.maude` | 46 `search` + 45 `vu-narrow` = 91 proof witnesses |
+| `tests/transition-proof-tests.maude` | 59 `search` + 58 `vu-narrow` = 117 proof witnesses |
+| `tests/opcode-coverage-tests.maude` | 409 `search` + 409 `vu-narrow` = 818 inventory/dispatch obligations |
+| `tests/rom-image-tests.maude` | 4 `search` + 4 `vu-narrow` = 8 compact-image/CFG checks |
+| `tests/rom-file-tests.maude` | native FILE, chunk/EOF, error, and image-CFG checks |
 | `tests/transition-counterexample-tests.maude` | 3 expected `No solution` results |
 
 The transition suite covers ground paths and symbolic projections for MBC1
 mapping, equation-based memory-map helpers, interrupt dispatch, selected control
-flow, generic base/CB groups, selected 16-bit pair operations, `PUSH/POP rr`
-with AF flag-nibble masking, RST stack/vector behavior, and explicit
-unsupported/illegal classification.
+flow, generic base/CB groups, `SCF`/`CCF`/`CPL`, selected 16-bit pair
+operations, `PUSH/POP rr` with AF flag-nibble masking, RST stack/vector
+behavior, and explicit unsupported/illegal classification.
 
 ## Machine state
 
@@ -71,8 +74,9 @@ smCpu(PC, SP, smRegs(A, F, B, C, D, E, H, L),
 
 `Phase` keeps fetch separate from execution. `RAM` is a compact byte image used
 by bounded stack and `(HL)` probes. A separate `SM83Memory` constructor provides
-explicit VRAM, WRAM, OAM, I/O, HRAM, and external-RAM map helpers; it is not yet
-a complete shared bus model for every CPU transition.
+explicit VRAM, WRAM, OAM, I/O, HRAM, and external-RAM map helpers, plus shared
+bus read/write helpers for the direct memory forms. It is still not a complete
+hardware bus model for every CPU transition.
 
 ## Implemented transition surface
 
@@ -83,8 +87,10 @@ fetches a second byte and enters a CB execution phase. The interrupt helper
 models the five standard request bits, lowest-bit priority, vector selection,
 request clearing, stack push, and IME clearing during service.
 
-The transition is abstract: it does not model machine cycles, interrupt timing,
-the delayed effect of `EI`, the HALT bug, bus contention, or peripheral timing.
+The transition is abstract: it does not model machine cycles, bus contention,
+or peripheral timing. The model records explicit contracts for `EI`/`DI`,
+`HALT`/`STOP`, `RETI`, interrupt priority, and the HALT-bug boundary; the
+HALT-bug byte-duplication timing itself remains outside the model.
 
 ### Generic base and CB groups
 
@@ -112,30 +118,40 @@ The CB rule covers all second-byte group shapes through common helpers:
 The current proof fixtures exercise a CB rotate, CB `BIT`, base and immediate
 `LD`, register and immediate ALU operations, `INC`, `DEC`, accumulator rotates,
 `LD HL,d16`, `INC BC`, `ADD HL,rr`, `PUSH BC`, `POP BC`, `PUSH AF`, `POP AF`,
-`RST 08`, and `RETI`. The PC model advances by one byte for a base, stack, or
-RST operation, by two bytes for an immediate or CB operation, and by three bytes
-for a 16-bit immediate load; this is not a timing model.
+`SCF`, `CCF`, `CPL`, conditional `CALL NZ,a16`, conditional `RET NZ`, skipped
+conditional `CALL Z` and `RET Z`, `RST 08`, and `RETI`. The PC model advances
+by one byte for a
+base, stack, conditional return, or RST operation, by two bytes for an immediate
+or CB operation, and by three bytes for a 16-bit immediate load or conditional
+call; this is not a timing model.
 
 ### Dedicated and classified opcodes
 
 Selected dedicated rules remain separate from the generic groups, including
-`NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, conditional/unconditional `JP`, `CALL`,
-`RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, and `LD (a16),A`. Selected pair
-phases implement `LD BC/DE/HL/SP,d16`, `INC/DEC rr`, `ADD HL,rr`, and
-`PUSH/POP rr`; `POP AF` masks the lower flag nibble. The RST phase pushes the
+`NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, `SCF`, `CCF`, `CPL`,
+conditional/unconditional `JP`, `CALL`, `RET`, `RETI`, `JP (HL)`, `EI`, `DI`,
+`HALT`, and `LD (a16),A`. Selected
+conditional `CALL NZ/Z,a16` and `RET NZ/Z` phases cover taken and skipped
+branches; selected pair phases implement `LD BC/DE/HL/SP,d16`, `INC/DEC rr`,
+`ADD HL,rr`, and `PUSH/POP rr`; `POP AF` masks the lower flag nibble. The RST phase pushes the
 return PC to bounded RAM and jumps to the fixed vector. These are selected
 fixtures, not a claim that all stack or pair instructions are complete.
 
-An opcode not covered by a dedicated or generic rule is classified explicitly
-as `smUnsupportedState(opcode)`. Metadata-marked illegal opcodes enter
-`smIllegalState(opcode)`. They are not silently treated as executable code.
+The machine-readable inventory covers every base and CB byte. Its validated
+base counts are 143 generic, 102 dedicated, 11 metadata-illegal, and 0
+unsupported; the CB page has 256 classified entries. The exhaustive coverage
+suite checks the inventory predicates and all generic-base/CB dispatch witnesses.
+A phase outside the byte-valued opcode domain enters `smUnsupportedState(value)`;
+metadata-marked illegal opcodes enter `smIllegalState(opcode)`. They are not
+silently treated as executable code.
 
 ## What this model does not establish
 
 The following claims remain out of scope and are tracked in [`TODO.md`](../TODO.md):
 
-- complete semantics for every base and CB instruction, including all operand
-  forms and exact flag behavior;
+- complete endpoint semantics for every dedicated base instruction, including
+  all operand forms and exact flag behavior; inventory classification and a
+  dispatch witness are not substitutes for those endpoint proofs;
 - cycle accuracy, bus behavior, timer/serial/joypad/PPU/DMA state, VRAM/OAM
   access rules, speed switching, LCD modes, and CGB-specific registers;
 - complete dynamic MBC1 execution from every CPU memory-write instruction and
