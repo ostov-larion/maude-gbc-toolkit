@@ -1,0 +1,53 @@
+# GBC Toolkit documentation
+
+This directory is the maintained documentation set for the Maude GBC toolkit.
+The top-level `README.md` is the quick-start and feature index; the documents
+below define the analysis model and the reproducible workflows.
+
+## Start here
+
+1. [Architecture and module map](architecture.md)
+2. [SM83 disassembler and bank-aware CFG](sm83.md)
+3. [Raw-ROM analysis workflow](rom-analysis-workflow.md)
+4. [Tetris DX initial triage](tetris-dx-initial-analysis.md)
+5. [Music profile research](gbc-music-profile-research.md)
+
+## Scope and terminology
+
+The toolkit has two deliberately different formal layers:
+
+- **Functional specifications** in `fmod` modules compute deterministic values
+  with equations. They define decoder, mapping, and normalization lemmas that
+  can be checked by `reduce`.
+- **Explicit analysis records** preserve the assumptions of a bounded probe:
+  physical offset, CPU address, bank context, seed and budget. A future formal
+  transition model is outside the scope of the current ROM toolkit.
+
+A ROM offset is always a physical file offset. A CPU address in
+`0x4000–0x7fff` is incomplete without the mapped-bank context. The toolkit
+never silently infers a game engine, code/data boundaries, or an MBC state from
+arbitrary bytes.
+
+## Reproducible validation
+
+From the repository root:
+
+```sh
+tests/run-tests.sh /home/user/maude-bin/maude
+./tests/tetris-header.sh \
+  "/path/to/Tetris DX (World) (SGB Enhanced) (GB Compatible).gbc.txt" \
+  /home/user/maude-bin/maude
+```
+
+The first command runs the repository regression suite. The second is an
+independent full-image/header probe for the attached Tetris DX image; the ROM
+is intentionally not stored in the repository.
+
+## Documentation rules
+
+- Commands and signatures in these documents should be tested against Maude
+  3.5.1 before being described as runnable.
+- A result obtained from a linear byte range is called a **probe**, not proof
+  that the whole range is executable code.
+- Every bank-sensitive result records the physical offset, CPU address, and
+  bank context together.

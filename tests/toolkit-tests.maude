@@ -1,20 +1,21 @@
 ******************************************************************************
+*** GBC TOOLKIT -- reachability proof suite
 ***
-***  GBC TOOLKIT  --  tests/toolkit-tests.maude
-***
-***  Проверки тулкита. Каждый тест -- это reduce-выражение, которое обязано
-***  дать "result Bool: true". Раннер tests/run-tests.sh прогоняет файл и
-***  проверяет, что нет ни одного "false" и ни одного Warning.
-***
-***  Запуск (из каталога tests):
-***      maude toolkit-tests.maude
-***
+*** Every former ground assertion has two proof obligations:
+***   search checks the normalized assertion through the proof-state rule
+***   vu-narrow checks direct symbolic reachability between the two terms
+*** Additional variable-bearing obligations exercise symbolic branches.
 ******************************************************************************
 
 load ../maude/gbc-patch.maude .
 load ../maude/gbc-gfx.maude .
 load ../maude/gbc-music.maude .
 load ../maude/gbc-font.maude .
+load ../maude/gbc-dump.maude .
+load ../maude/gbc-gfx-dump.maude .
+load ../maude/gbc-gfx-profile.maude .
+load ../maude/gbc-music-profile.maude .
+load ../maude/gbc-cfg.maude .
 
 *** ---------------------------------------------------------------------------
 *** Фикстуры: все тестовые данные в одном модуле
@@ -24,6 +25,11 @@ fmod GBC-FIXTURES is
   protecting GBC-GFX .
   protecting GBC-MUSIC .
   protecting GBC-FONT .
+  protecting GBC-DUMP .
+  protecting GBC-GFX-DUMP .
+  protecting GBC-GFX-PROFILE .
+  protecting GBC-MUSIC-PROFILE .
+  protecting GBC-CFG .
 
   *** 32 КБ нулей; заголовок "пустой" (контрольные суммы не сходятся).
   op rawRom : -> GBStr .
@@ -53,6 +59,62 @@ fmod GBC-FIXTURES is
   eq textRom =
      replace(replace(zeros(32768), 16, 2, p(0) ∙ p(65)), 16640, 3, parseHex("48 49 00")) .
 
+  *** Профиль дампера: DTE/MTE, command с operand и два терминатора.
+  op dumpTokens : -> DTable .
+  eq dumpTokens =
+     dt(p(65), "A") dcat dt(p(66), "B")
+     dcat dt(parseHex("80 01"), "TH")
+     dcat dt(p(90), "DTE")
+     dcat dctrl(p(79), 1, "<WAIT>") .
+
+  op dumpTerms : -> DTerms .
+  eq dumpTerms = dterm(p(0), dterm(parseHex("fe ff"), dtermNil)) .
+
+  op dumpFormat : -> DFormat .
+  eq dumpFormat = dTerminated(dumpTerms, 64) .
+
+  op dumpRom : -> GBStr .
+  eq dumpRom = parseHex("41 80 01 4f 7f 00 41 42 00") .
+
+  op dumpFixedRom : -> GBStr .
+  eq dumpFixedRom = parseHex("41 42 00 99") .
+
+  *** Маленькие ROM для абсолютных/base-relative указателей разных endian/width.
+  op absLeRom : -> GBStr .
+  eq absLeRom =
+     replace(replace(zeros(64), 0, 2, parseHex("14 00")),
+             20, 3, parseHex("41 42 00")) .
+
+  op absBeRom : -> GBStr .
+  eq absBeRom =
+     replace(replace(zeros(64), 0, 2, parseHex("00 14")),
+             20, 3, parseHex("41 42 00")) .
+
+  op wideLeRom : -> GBStr .
+  eq wideLeRom =
+     replace(replace(zeros(64), 0, 3, parseHex("14 00 00")),
+             20, 3, parseHex("41 42 00")) .
+
+  op wideBeRom : -> GBStr .
+  eq wideBeRom =
+     replace(replace(zeros(64), 0, 3, parseHex("00 00 14")),
+             20, 3, parseHex("41 42 00")) .
+
+  op splitRom : -> GBStr .
+  eq splitRom =
+     replace(replace(zeros(32768), 16, 3, parseHex("01 00 41")),
+             16640, 3, parseHex("48 49 00")) .
+
+  op splitAddressFirstRom : -> GBStr .
+  eq splitAddressFirstRom =
+     replace(replace(zeros(32768), 16, 3, parseHex("00 41 01")),
+             16640, 3, parseHex("48 49 00")) .
+
+  op splitBeRom : -> GBStr .
+  eq splitBeRom =
+     replace(replace(zeros(32768), 16, 3, parseHex("01 41 00")),
+             16640, 3, parseHex("48 49 00")) .
+
   *** Тот же ROM после вставки строки "HELLO" в свободный хвост банка 1.
   op insRom : -> GBStr .
   eq insRom = insertStringAuto(textRom, 16, 1, encode("HELLO", asciiTable), p(0)) .
@@ -81,6 +143,14 @@ fmod GBC-FIXTURES is
   op ipsRle : -> GBStr .
   eq ipsRle = gb("PATCH") ∙ parseHex("00 10 00 00 00 00 04 ee") ∙ gb("EOF") .
 
+  *** Усечённая обычная IPS-запись: offset + size есть, данных не хватает.
+  op ipsTruncated : -> GBStr .
+  eq ipsTruncated = gb("PATCH") ∙ parseHex("00 00 08 00 03 aa") ∙ gb("EOF") .
+
+  *** IPS extension: EOF + 24-битный размер итогового файла.
+  op ipsTruncate : -> GBStr .
+  eq ipsTruncate = gb("PATCH") ∙ gb("EOF") ∙ parseHex("00 00 04") .
+
   *** BPS1-заголовок: VLN(256)=00 81, VLN(512)=00 83.
   op bpsDemo : -> GBStr .
   eq bpsDemo = gb("BPS1") ∙ parseHex("00 81 00 83 00") .
@@ -98,6 +168,31 @@ fmod GBC-FIXTURES is
 
   op flipsIps : -> GBStr .
   eq flipsIps = parseHex("50 41 54 43 48 00 00 04 00 04 de ad be ef 00 00 2c 00 08 50 41 54 43 48 45 44 21 00 00 51 00 00 00 0f ca 45 4f 46") .
+
+  *** BPS с SourceCopy и TargetCopy: регрессионные векторы для относительных
+  *** курсоров.  Они собраны только средствами Maude через bpsSeal.
+  op bpsSourceCursor : -> GBStr .
+  eq bpsSourceCursor =
+     bpsSeal(BPS-MAGIC ∙ encodeNum(4) ∙ encodeNum(4) ∙ encodeNum(0)
+             ∙ parseHex("84 86 84"), gb("abcd"), gb("abcd")) .
+
+  op bpsTargetCursor : -> GBStr .
+  eq bpsTargetCursor =
+     bpsSeal(BPS-MAGIC ∙ encodeNum(1) ∙ encodeNum(4) ∙ encodeNum(0)
+             ∙ parseHex("89 61 62 63 83 82"), gb("Z"), gb("abcb")) .
+
+  *** Формально корректный CRC, но запрещённый TargetCopy из пустого target.
+  op bpsInvalidAction : -> GBStr .
+  eq bpsInvalidAction =
+     bpsSeal(BPS-MAGIC ∙ encodeNum(1) ∙ encodeNum(1) ∙ encodeNum(0)
+             ∙ parseHex("83 80"), gb("A"), gb("B")) .
+
+  *** UPS с намеренно неверной target checksum, но корректной checksum самого
+  *** патча. Apply обязан вернуть исходный ROM, а не eps.
+  op upsBadTarget : -> GBStr .
+  eq upsBadTarget =
+     upsSeal(upsHead(flipsSrc, flipsDst,
+                     upsXorString(flipsSrc, flipsDst)), flipsSrc, flipsSrc) .
 
   *** Графика: 2bpp-тайл с диагональю и 4bpp-тайл (старший план -- бит 7).
   op gfxT2 : -> GBStr .
@@ -130,451 +225,2615 @@ fmod GBC-FIXTURES is
        insertStringAuto(
          setTitle(goodRom, "PATCHED"),
          16, 1, encode("HELLO WORLD", asciiTable), p(0))) .
+
+  *** Profile graphics fixture: one native 2bpp tile and an explicit pointer
+  *** table at offset 0 pointing to the tile at offset 16.
+  op profileGfxFmt : -> GfxFormat .
+  eq profileGfxFmt = gfxPlanar(2, 8, 8, 2, 1) .
+  op profileGfxPtrRom : -> GBStr .
+  eq profileGfxPtrRom =
+     replace(replace(zeros(32), 0, 2, parseHex("10 00")), 16, 16, gfxT2) .
+  op profileGfxLayout : -> GfxLayout .
+  eq profileGfxLayout = gfxPointerLayout(0, 1, dptrAbsLE(2), profileGfxFmt) .
+  op profileGfxPalette : -> GBStr .
+  eq profileGfxPalette = parseHex("ff 7f 00 00 e0 03 1f 00") .
+  op profileGfxProfile : -> GfxProfile .
+  eq profileGfxProfile =
+     gfxProfile("fixture-gfx", profileGfxLayout, profileGfxPalette,
+                gfxMapMeta("bg", 4, 5, 1, 1, 1, 1), gfxCompRaw) .
+
+  *** Profile music fixture: a deliberately small, explicit command table.
+  op profileMusicRom : -> GBStr .
+  eq profileMusicRom =
+     parseHex("80 f1 03 f0 05 f2 58 02 f3 01 02 03 04 f4 07 e0 10 00 ff") .
+  op profileMusicStream : -> MStream .
+  eq profileMusicStream =
+     mstream("fixture-stream", mle, 64,
+       msNote(128, 131, 128) mss
+       msInstrument(241, 1, mle) mss
+       msWait(240, 1, mle) mss
+       msTempo(242, 2, mle) mss
+       msWave(243, 4) mss
+       msNoise(244, 1, mle) mss
+       msJump(224, dptrAbsLE(2)) mss
+       msEnd(255)) .
+  op profileSongRom : -> GBStr .
+  eq profileSongRom = replace(zeros(32), 0, 2, parseHex("14 00")) .
+
+  *** SM83/CFG fixture: code lives in physical bank 1 at CPU 0x4000.
+  *** The conditional JR reaches the RET at +6; the fall-through CALL
+  *** targets the same mapped bank and then reaches HALT.
+  op cfgRom : -> GBStr .
+  eq cfgRom =
+     replace(bankedRom, 16384, 7,
+             parseHex("20 04 cd 00 40 76 c9")) .
 endfm
 
-*** ---------------------------------------------------------------------------
-*** Ядро: GBStr, hex, срезы
-*** ---------------------------------------------------------------------------
-reduce gbLen(gb("GBC")) == 3 .
-reduce dump(gb("GBC")) == "47 42 43" .
-reduce str(gb("GBC")) == "GBC" .
-reduce dump(parseHex("47 42 43")) == dump(gb("GBC")) .
-reduce dump(parseHex("474243")) == dump(gb("GBC")) .
-reduce dump(parseHex("47:42:43")) == dump(gb("GBC")) .
-reduce dump(parseHex("4G 2B")) == "42" .                 *** битые hex-цифры пропускаются
-reduce slice(parseHex("00 11 22 33 44"), 1, 3) == parseHex("11 22 33") .
-reduce take(parseHex("00 11 22"), 2) == parseHex("00 11") .
-reduce drop(parseHex("00 11 22"), 1) == parseHex("11 22") .
-reduce replace(parseHex("00 11 22 33"), 1, 2, parseHex("aa bb cc"))
-    == parseHex("00 aa bb cc 33") .
-reduce dump(gbRepeat(170, 3)) == "aa aa aa" .
-reduce zeros(3) == parseHex("00 00 00") .
-reduce hex(10) == "0a" .
-reduce hex(255) == "ff" .
-reduce hex4(4660) == "1234" .
-reduce hex8(305419896) == "12345678" .
-reduce sumBytes(parseHex("01 02 03")) == 6 .
-reduce at(parseHex("10 20"), 5) == 0 .
-reduce gbFind(parseHex("00 11 22 33"), parseHex("22 33")) == 2 .
-reduce gbFind(parseHex("00 11"), parseHex("ff")) == -1 .
-reduce startsWith(parseHex("00 11 22"), parseHex("00 11")) == true .
-reduce startsWith(parseHex("00 11 22"), parseHex("00 22")) == false .
+mod GBC-PROOF is
+  protecting GBC-FIXTURES .
+  sort ProofState .
+  op goal : Bool -> ProofState [ctor] .
+  op proved : -> ProofState [ctor] .
+  rl [goal-true] : goal(true) => proved [narrowing] .
+endm
 
-*** ---------------------------------------------------------------------------
-*** Заголовок: поля, MBC, контрольные суммы
-*** ---------------------------------------------------------------------------
-reduce gbTitle(goodRom) == "TESTGAME" .
-reduce gbCgbFlag(goodRom) == 0 .
-reduce platform(goodRom) == "DMG" .
-reduce platform(setCgbFlag(goodRom, 128)) == "CGB-compatible" .
-reduce platform(setCgbFlag(goodRom, 192)) == "CGB-only" .
-reduce gbCartType(goodRom) == 27 .
-reduce mbcName(gbCartType(goodRom)) == "MBC5+RAM+BATTERY" .
-reduce mbcName(0) == "ROM ONLY" .
-reduce mbcName(1) == "MBC1" .
-reduce mbcName(19) == "MBC3+RAM+BATTERY" .
-reduce mbcName(99) == "UNKNOWN(63)" .
-reduce gbLicNew(goodRom) == "00" .
-reduce romSizeKb(0) == 32 .
-reduce romSizeKb(5) == 1024 .
-reduce romSizeBytes(1) == 65536 .
-reduce ramSizeBytes(0) == 0 .
-reduce ramSizeBytes(2) == 8192 .
-reduce ramSizeBytes(4) == 131072 .
-reduce hdrChecksumOk(goodRom) == true .
-reduce globalChecksumOk(goodRom) == true .
-reduce hdrChecksumOk(rawRom) == false .
-reduce hdrChecksumOk(fixHeaderChecksum(rawRom)) == true .
-reduce globalChecksumOk(fixGlobalChecksum(rawRom)) == true .
-reduce hdrChecksumOk(fixChecksums(rawRom)) == true .
-reduce globalChecksumOk(fixChecksums(rawRom)) == true .
-reduce hdrChecksumCalc(goodRom) == gbHeaderChecksum(goodRom) .
-reduce globalChecksumCalc(goodRom) == gbGlobalChecksum(goodRom) .
-reduce gbTitle(setTitle(goodRom, "NEW")) == "NEW" .
-reduce gbCgbFlag(setCgbFlag(goodRom, 128)) == 128 .
-reduce gbCartType(setCartType(goodRom, 1)) == 1 .
-reduce gbTitle(setCgbFlag(goodRom, 128)) == "TESTGAME" .     *** флаг не портит title
-reduce ckPart16(true, 51200) == "OK:c800" .
-reduce headerInfo(goodRom) ==
-   "title=[TESTGAME] platform=DMG cart=MBC5+RAM+BATTERY rom=32KB ram=0B"
+*** symbolic obligation 1: search
+search [1,3] in GBC-PROOF : goal(gbLen(eps ∙ R:GBStr) == gbLen(R:GBStr)) =>* proved .
+*** symbolic obligation 1: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbLen(eps ∙ R:GBStr) =>* gbLen(R:GBStr) .
+*** symbolic obligation 2: search
+search [1,3] in GBC-PROOF : goal(gbLen(eps ∙ R:GBStr) == gbLen(R:GBStr)) =>* proved .
+*** symbolic obligation 2: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbLen(eps ∙ R:GBStr) =>* gbLen(R:GBStr) .
+*** symbolic obligation 3: search
+search [1,3] in GBC-PROOF : goal(gbLen(p(N:Nat) ∙ R:GBStr) == 1 + gbLen(R:GBStr)) =>* proved .
+*** symbolic obligation 3: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbLen(p(N:Nat) ∙ R:GBStr) =>* 1 + gbLen(R:GBStr) .
+*** symbolic obligation 4: search
+search [1,3] in GBC-PROOF : goal(gbLen(p(N:Nat) ∙ R:GBStr) == 1 + gbLen(R:GBStr)) =>* proved .
+*** symbolic obligation 4: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbLen(p(N:Nat) ∙ R:GBStr) =>* 1 + gbLen(R:GBStr) .
+*** symbolic obligation 5: search
+search [1,3] in GBC-PROOF : goal(at(p(N:Nat), 0) == N:Nat) =>* proved .
+*** symbolic obligation 5: narrowing
+vu-narrow [1,3] in GBC-PROOF : at(p(N:Nat), 0) =>* N:Nat .
+*** symbolic obligation 6: search
+search [1,3] in GBC-PROOF : goal(at(p(N:Nat), 0) == N:Nat) =>* proved .
+*** symbolic obligation 6: narrowing
+vu-narrow [1,3] in GBC-PROOF : at(p(N:Nat), 0) =>* N:Nat .
+*** symbolic obligation 7: search
+search [1,3] in GBC-PROOF : goal(at(p(N:Nat) ∙ R:GBStr, 0) == N:Nat) =>* proved .
+*** symbolic obligation 7: narrowing
+vu-narrow [1,3] in GBC-PROOF : at(p(N:Nat) ∙ R:GBStr, 0) =>* N:Nat .
+*** symbolic obligation 8: search
+search [1,3] in GBC-PROOF : goal(at(p(N:Nat) ∙ R:GBStr, 0) == N:Nat) =>* proved .
+*** symbolic obligation 8: narrowing
+vu-narrow [1,3] in GBC-PROOF : at(p(N:Nat) ∙ R:GBStr, 0) =>* N:Nat .
+*** symbolic obligation 9: search
+search [1,3] in GBC-PROOF : goal(at(p(N:Nat) ∙ R:GBStr, s(K:Nat)) == at(R:GBStr, K:Nat)) =>* proved .
+*** symbolic obligation 9: narrowing
+vu-narrow [1,3] in GBC-PROOF : at(p(N:Nat) ∙ R:GBStr, s(K:Nat)) =>* at(R:GBStr, K:Nat) .
+*** symbolic obligation 10: search
+search [1,3] in GBC-PROOF : goal(at(p(N:Nat) ∙ R:GBStr, s(K:Nat)) == at(R:GBStr, K:Nat)) =>* proved .
+*** symbolic obligation 10: narrowing
+vu-narrow [1,3] in GBC-PROOF : at(p(N:Nat) ∙ R:GBStr, s(K:Nat)) =>* at(R:GBStr, K:Nat) .
+*** symbolic obligation 11: search
+search [1,3] in GBC-PROOF : goal(slice(S:GBStr, N:Nat, 0) == eps) =>* proved .
+*** symbolic obligation 11: narrowing
+vu-narrow [1,3] in GBC-PROOF : slice(S:GBStr, N:Nat, 0) =>* eps .
+*** symbolic obligation 12: search
+search [1,3] in GBC-PROOF : goal(slice(S:GBStr, N:Nat, 0) == eps) =>* proved .
+*** symbolic obligation 12: narrowing
+vu-narrow [1,3] in GBC-PROOF : slice(S:GBStr, N:Nat, 0) =>* eps .
+*** symbolic obligation 13: search
+search [1,3] in GBC-PROOF : goal(take(S:GBStr, 0) == eps) =>* proved .
+*** symbolic obligation 13: narrowing
+vu-narrow [1,3] in GBC-PROOF : take(S:GBStr, 0) =>* eps .
+*** symbolic obligation 14: search
+search [1,3] in GBC-PROOF : goal(take(S:GBStr, 0) == eps) =>* proved .
+*** symbolic obligation 14: narrowing
+vu-narrow [1,3] in GBC-PROOF : take(S:GBStr, 0) =>* eps .
+*** symbolic obligation 15: search
+search [1,3] in GBC-PROOF : goal(drop(S:GBStr, 0) == S:GBStr) =>* proved .
+*** symbolic obligation 15: narrowing
+vu-narrow [1,3] in GBC-PROOF : drop(S:GBStr, 0) =>* S:GBStr .
+*** symbolic obligation 16: search
+search [1,3] in GBC-PROOF : goal(drop(S:GBStr, 0) == S:GBStr) =>* proved .
+*** symbolic obligation 16: narrowing
+vu-narrow [1,3] in GBC-PROOF : drop(S:GBStr, 0) =>* S:GBStr .
+*** symbolic obligation 17: search
+search [1,3] in GBC-PROOF : goal(gbRepeat(N:Nat, 0) == eps) =>* proved .
+*** symbolic obligation 17: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbRepeat(N:Nat, 0) =>* eps .
+*** symbolic obligation 18: search
+search [1,3] in GBC-PROOF : goal(gbRepeat(N:Nat, 0) == eps) =>* proved .
+*** symbolic obligation 18: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbRepeat(N:Nat, 0) =>* eps .
+*** symbolic obligation 19: search
+search [1,3] in GBC-PROOF : goal(startsWith(S:GBStr, eps) == true) =>* proved .
+*** symbolic obligation 19: narrowing
+vu-narrow [1,3] in GBC-PROOF : startsWith(S:GBStr, eps) =>* true .
+*** symbolic obligation 20: search
+search [1,3] in GBC-PROOF : goal(startsWith(S:GBStr, eps) == true) =>* proved .
+*** symbolic obligation 20: narrowing
+vu-narrow [1,3] in GBC-PROOF : startsWith(S:GBStr, eps) =>* true .
+*** symbolic obligation 21: search
+search [1,3] in GBC-PROOF : goal(gbEq(S:GBStr, S:GBStr) == true) =>* proved .
+*** symbolic obligation 21: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbEq(S:GBStr, S:GBStr) =>* true .
+*** symbolic obligation 22: search
+search [1,3] in GBC-PROOF : goal(gbEq(S:GBStr, S:GBStr) == true) =>* proved .
+*** symbolic obligation 22: narrowing
+vu-narrow [1,3] in GBC-PROOF : gbEq(S:GBStr, S:GBStr) =>* true .
+*** symbolic obligation 23: search
+search [1,3] in GBC-PROOF : goal(pow2b(0) == 1) =>* proved .
+*** symbolic obligation 23: narrowing
+vu-narrow [1,3] in GBC-PROOF : pow2b(0) =>* 1 .
+*** symbolic obligation 24: search
+search [1,3] in GBC-PROOF : goal(pow2b(0) == 1) =>* proved .
+*** symbolic obligation 24: narrowing
+vu-narrow [1,3] in GBC-PROOF : pow2b(0) =>* 1 .
+*** symbolic obligation 25: search
+search [1,3] in GBC-PROOF : goal(bitAt(0, K:Nat) == 0) =>* proved .
+*** symbolic obligation 25: narrowing
+vu-narrow [1,3] in GBC-PROOF : bitAt(0, K:Nat) =>* 0 .
+*** symbolic obligation 26: search
+search [1,3] in GBC-PROOF : goal(bitAt(0, K:Nat) == 0) =>* proved .
+*** symbolic obligation 26: narrowing
+vu-narrow [1,3] in GBC-PROOF : bitAt(0, K:Nat) =>* 0 .
+*** symbolic obligation 27: search
+search [1,3] in GBC-PROOF : goal(nrVal(nr(N:Nat, R:GBStr)) == N:Nat) =>* proved .
+*** symbolic obligation 27: narrowing
+vu-narrow [1,3] in GBC-PROOF : nrVal(nr(N:Nat, R:GBStr)) =>* N:Nat .
+*** symbolic obligation 28: search
+search [1,3] in GBC-PROOF : goal(nrVal(nr(N:Nat, R:GBStr)) == N:Nat) =>* proved .
+*** symbolic obligation 28: narrowing
+vu-narrow [1,3] in GBC-PROOF : nrVal(nr(N:Nat, R:GBStr)) =>* N:Nat .
+*** symbolic obligation 29: search
+search [1,3] in GBC-PROOF : goal(nrRest(nr(N:Nat, R:GBStr)) == R:GBStr) =>* proved .
+*** symbolic obligation 29: narrowing
+vu-narrow [1,3] in GBC-PROOF : nrRest(nr(N:Nat, R:GBStr)) =>* R:GBStr .
+*** symbolic obligation 30: search
+search [1,3] in GBC-PROOF : goal(nrRest(nr(N:Nat, R:GBStr)) == R:GBStr) =>* proved .
+*** symbolic obligation 30: narrowing
+vu-narrow [1,3] in GBC-PROOF : nrRest(nr(N:Nat, R:GBStr)) =>* R:GBStr .
+*** symbolic obligation 31: search
+search [1,3] in GBC-PROOF : goal(fileOffset(N:Nat, K:Nat) == N:Nat * BANK-SIZE + K:Nat) =>* proved .
+*** symbolic obligation 31: narrowing
+vu-narrow [1,3] in GBC-PROOF : fileOffset(N:Nat, K:Nat) =>* N:Nat * BANK-SIZE + K:Nat .
+*** symbolic obligation 32: search
+search [1,3] in GBC-PROOF : goal(fileOffset(N:Nat, K:Nat) == N:Nat * BANK-SIZE + K:Nat) =>* proved .
+*** symbolic obligation 32: narrowing
+vu-narrow [1,3] in GBC-PROOF : fileOffset(N:Nat, K:Nat) =>* N:Nat * BANK-SIZE + K:Nat .
+*** symbolic obligation 33: search
+search [1,3] in GBC-PROOF : goal(mbcRomBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) == RB:Nat) =>* proved .
+*** symbolic obligation 33: narrowing
+vu-narrow [1,3] in GBC-PROOF : mbcRomBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) =>* RB:Nat .
+*** symbolic obligation 34: search
+search [1,3] in GBC-PROOF : goal(mbcRomBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) == RB:Nat) =>* proved .
+*** symbolic obligation 34: narrowing
+vu-narrow [1,3] in GBC-PROOF : mbcRomBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) =>* RB:Nat .
+*** symbolic obligation 35: search
+search [1,3] in GBC-PROOF : goal(mbcRamBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) == RAM:Nat) =>* proved .
+*** symbolic obligation 35: narrowing
+vu-narrow [1,3] in GBC-PROOF : mbcRamBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) =>* RAM:Nat .
+*** symbolic obligation 36: search
+search [1,3] in GBC-PROOF : goal(mbcRamBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) == RAM:Nat) =>* proved .
+*** symbolic obligation 36: narrowing
+vu-narrow [1,3] in GBC-PROOF : mbcRamBank(mbc(RB:Nat, RAM:Nat, EN:Nat)) =>* RAM:Nat .
+*** symbolic obligation 37: search
+search [1,3] in GBC-PROOF : goal(romAt(ROM:GBStr, 0, B:Nat) == at(ROM:GBStr, 0)) =>* proved .
+*** symbolic obligation 37: narrowing
+vu-narrow [1,3] in GBC-PROOF : romAt(ROM:GBStr, 0, B:Nat) =>* at(ROM:GBStr, 0) .
+*** symbolic obligation 38: search
+search [1,3] in GBC-PROOF : goal(romAt(ROM:GBStr, 0, B:Nat) == at(ROM:GBStr, 0)) =>* proved .
+*** symbolic obligation 38: narrowing
+vu-narrow [1,3] in GBC-PROOF : romAt(ROM:GBStr, 0, B:Nat) =>* at(ROM:GBStr, 0) .
+*** symbolic obligation 39: search
+search [1,3] in GBC-PROOF : goal(romAt(ROM:GBStr, 32768, B:Nat) == 0) =>* proved .
+*** symbolic obligation 39: narrowing
+vu-narrow [1,3] in GBC-PROOF : romAt(ROM:GBStr, 32768, B:Nat) =>* 0 .
+*** symbolic obligation 40: search
+search [1,3] in GBC-PROOF : goal(romAt(ROM:GBStr, 32768, B:Nat) == 0) =>* proved .
+*** symbolic obligation 40: narrowing
+vu-narrow [1,3] in GBC-PROOF : romAt(ROM:GBStr, 32768, B:Nat) =>* 0 .
+*** symbolic obligation 41: search
+search [1,3] in GBC-PROOF : goal(smSpecName(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) == Name:String) =>* proved .
+*** symbolic obligation 41: narrowing
+vu-narrow [1,3] in GBC-PROOF : smSpecName(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) =>* Name:String .
+*** symbolic obligation 42: search
+search [1,3] in GBC-PROOF : goal(smSpecName(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) == Name:String) =>* proved .
+*** symbolic obligation 42: narrowing
+vu-narrow [1,3] in GBC-PROOF : smSpecName(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) =>* Name:String .
+*** symbolic obligation 43: search
+search [1,3] in GBC-PROOF : goal(smSpecLength(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) == L:Nat) =>* proved .
+*** symbolic obligation 43: narrowing
+vu-narrow [1,3] in GBC-PROOF : smSpecLength(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) =>* L:Nat .
+*** symbolic obligation 44: search
+search [1,3] in GBC-PROOF : goal(smSpecLength(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) == L:Nat) =>* proved .
+*** symbolic obligation 44: narrowing
+vu-narrow [1,3] in GBC-PROOF : smSpecLength(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) =>* L:Nat .
+*** symbolic obligation 45: search
+search [1,3] in GBC-PROOF : goal(smSpecFlow(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) == Flow:SM83Flow) =>* proved .
+*** symbolic obligation 45: narrowing
+vu-narrow [1,3] in GBC-PROOF : smSpecFlow(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) =>* Flow:SM83Flow .
+*** symbolic obligation 46: search
+search [1,3] in GBC-PROOF : goal(smSpecFlow(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) == Flow:SM83Flow) =>* proved .
+*** symbolic obligation 46: narrowing
+vu-narrow [1,3] in GBC-PROOF : smSpecFlow(smSpec(Name:String, L:Nat, Flow:SM83Flow, Op:SM83Operand, T:Nat)) =>* Flow:SM83Flow .
+*** symbolic obligation 47: search
+search [1,3] in GBC-PROOF : goal(smInstrFile(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) == F:Nat) =>* proved .
+*** symbolic obligation 47: narrowing
+vu-narrow [1,3] in GBC-PROOF : smInstrFile(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) =>* F:Nat .
+*** symbolic obligation 48: search
+search [1,3] in GBC-PROOF : goal(smInstrFile(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) == F:Nat) =>* proved .
+*** symbolic obligation 48: narrowing
+vu-narrow [1,3] in GBC-PROOF : smInstrFile(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) =>* F:Nat .
+*** symbolic obligation 49: search
+search [1,3] in GBC-PROOF : goal(smInstrCpu(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) == C:Nat) =>* proved .
+*** symbolic obligation 49: narrowing
+vu-narrow [1,3] in GBC-PROOF : smInstrCpu(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) =>* C:Nat .
+*** symbolic obligation 50: search
+search [1,3] in GBC-PROOF : goal(smInstrCpu(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) == C:Nat) =>* proved .
+*** symbolic obligation 50: narrowing
+vu-narrow [1,3] in GBC-PROOF : smInstrCpu(smInstr(F:Nat, C:Nat, B:Nat, Bytes:GBStr, Spec:SM83Spec)) =>* C:Nat .
+*** symbolic obligation 51: search
+search [1,3] in GBC-PROOF : goal(smAnalysisCode(smAnalysis(Code:SM83Code, Edges:SM83Edges, Seen:SM83Seen)) == Code:SM83Code) =>* proved .
+*** symbolic obligation 51: narrowing
+vu-narrow [1,3] in GBC-PROOF : smAnalysisCode(smAnalysis(Code:SM83Code, Edges:SM83Edges, Seen:SM83Seen)) =>* Code:SM83Code .
+*** symbolic obligation 52: search
+search [1,3] in GBC-PROOF : goal(smAnalysisCode(smAnalysis(Code:SM83Code, Edges:SM83Edges, Seen:SM83Seen)) == Code:SM83Code) =>* proved .
+*** symbolic obligation 52: narrowing
+vu-narrow [1,3] in GBC-PROOF : smAnalysisCode(smAnalysis(Code:SM83Code, Edges:SM83Edges, Seen:SM83Seen)) =>* Code:SM83Code .
+*** symbolic obligation 53: search
+search [1,3] in GBC-PROOF : goal(smMbcEntryState(smMbcEntry(F:Nat, C:Nat, State:MBCState)) == State:MBCState) =>* proved .
+*** symbolic obligation 53: narrowing
+vu-narrow [1,3] in GBC-PROOF : smMbcEntryState(smMbcEntry(F:Nat, C:Nat, State:MBCState)) =>* State:MBCState .
+*** symbolic obligation 54: search
+search [1,3] in GBC-PROOF : goal(smMbcEntryState(smMbcEntry(F:Nat, C:Nat, State:MBCState)) == State:MBCState) =>* proved .
+*** symbolic obligation 54: narrowing
+vu-narrow [1,3] in GBC-PROOF : smMbcEntryState(smMbcEntry(F:Nat, C:Nat, State:MBCState)) =>* State:MBCState .
+*** symbolic obligation 55: search
+search [1,3] in GBC-PROOF : goal(tFind(tent(Code:Nat, Text:String), Code:Nat) == Text:String) =>* proved .
+*** symbolic obligation 55: narrowing
+vu-narrow [1,3] in GBC-PROOF : tFind(tent(Code:Nat, Text:String), Code:Nat) =>* Text:String .
+*** symbolic obligation 56: search
+search [1,3] in GBC-PROOF : goal(tFind(tent(Code:Nat, Text:String), Code:Nat) == Text:String) =>* proved .
+*** symbolic obligation 56: narrowing
+vu-narrow [1,3] in GBC-PROOF : tFind(tent(Code:Nat, Text:String), Code:Nat) =>* Text:String .
+*** symbolic obligation 57: search
+search [1,3] in GBC-PROOF : goal(hasEntry(tent(Code:Nat, Text:String), Code:Nat) == true) =>* proved .
+*** symbolic obligation 57: narrowing
+vu-narrow [1,3] in GBC-PROOF : hasEntry(tent(Code:Nat, Text:String), Code:Nat) =>* true .
+*** symbolic obligation 58: search
+search [1,3] in GBC-PROOF : goal(hasEntry(tent(Code:Nat, Text:String), Code:Nat) == true) =>* proved .
+*** symbolic obligation 58: narrowing
+vu-narrow [1,3] in GBC-PROOF : hasEntry(tent(Code:Nat, Text:String), Code:Nat) =>* true .
+*** symbolic obligation 59: search
+search [1,3] in GBC-PROOF : goal(tSize(tnil) == 0) =>* proved .
+*** symbolic obligation 59: narrowing
+vu-narrow [1,3] in GBC-PROOF : tSize(tnil) =>* 0 .
+*** symbolic obligation 60: search
+search [1,3] in GBC-PROOF : goal(tSize(tnil) == 0) =>* proved .
+*** symbolic obligation 60: narrowing
+vu-narrow [1,3] in GBC-PROOF : tSize(tnil) =>* 0 .
+*** symbolic obligation 61: search
+search [1,3] in GBC-PROOF : goal(decode(eps, T:Table) == "") =>* proved .
+*** symbolic obligation 61: narrowing
+vu-narrow [1,3] in GBC-PROOF : decode(eps, T:Table) =>* "" .
+*** symbolic obligation 62: search
+search [1,3] in GBC-PROOF : goal(decode(eps, T:Table) == "") =>* proved .
+*** symbolic obligation 62: narrowing
+vu-narrow [1,3] in GBC-PROOF : decode(eps, T:Table) =>* "" .
+*** symbolic obligation 63: search
+search [1,3] in GBC-PROOF : goal(encode("", T:Table) == eps) =>* proved .
+*** symbolic obligation 63: narrowing
+vu-narrow [1,3] in GBC-PROOF : encode("", T:Table) =>* eps .
+*** symbolic obligation 64: search
+search [1,3] in GBC-PROOF : goal(encode("", T:Table) == eps) =>* proved .
+*** symbolic obligation 64: narrowing
+vu-narrow [1,3] in GBC-PROOF : encode("", T:Table) =>* eps .
+*** symbolic obligation 65: search
+search [1,3] in GBC-PROOF : goal(applyScript(ROM:GBStr, pnil) == ROM:GBStr) =>* proved .
+*** symbolic obligation 65: narrowing
+vu-narrow [1,3] in GBC-PROOF : applyScript(ROM:GBStr, pnil) =>* ROM:GBStr .
+*** symbolic obligation 66: search
+search [1,3] in GBC-PROOF : goal(applyScript(ROM:GBStr, pnil) == ROM:GBStr) =>* proved .
+*** symbolic obligation 66: narrowing
+vu-narrow [1,3] in GBC-PROOF : applyScript(ROM:GBStr, pnil) =>* ROM:GBStr .
+*** symbolic obligation 67: search
+search [1,3] in GBC-PROOF : goal(scriptFits(ROM:GBStr, pnil) == true) =>* proved .
+*** symbolic obligation 67: narrowing
+vu-narrow [1,3] in GBC-PROOF : scriptFits(ROM:GBStr, pnil) =>* true .
+*** symbolic obligation 68: search
+search [1,3] in GBC-PROOF : goal(scriptFits(ROM:GBStr, pnil) == true) =>* proved .
+*** symbolic obligation 68: narrowing
+vu-narrow [1,3] in GBC-PROOF : scriptFits(ROM:GBStr, pnil) =>* true .
+*** symbolic obligation 69: search
+search [1,3] in GBC-PROOF : goal(scriptStats(ROM:GBStr, pnil) == 0) =>* proved .
+*** symbolic obligation 69: narrowing
+vu-narrow [1,3] in GBC-PROOF : scriptStats(ROM:GBStr, pnil) =>* 0 .
+*** symbolic obligation 70: search
+search [1,3] in GBC-PROOF : goal(scriptStats(ROM:GBStr, pnil) == 0) =>* proved .
+*** symbolic obligation 70: narrowing
+vu-narrow [1,3] in GBC-PROOF : scriptStats(ROM:GBStr, pnil) =>* 0 .
+*** symbolic obligation 71: search
+search [1,3] in GBC-PROOF : goal(dKey(dt(Key:GBStr, X:String)) == Key:GBStr) =>* proved .
+*** symbolic obligation 71: narrowing
+vu-narrow [1,3] in GBC-PROOF : dKey(dt(Key:GBStr, X:String)) =>* Key:GBStr .
+*** symbolic obligation 72: search
+search [1,3] in GBC-PROOF : goal(dKey(dt(Key:GBStr, X:String)) == Key:GBStr) =>* proved .
+*** symbolic obligation 72: narrowing
+vu-narrow [1,3] in GBC-PROOF : dKey(dt(Key:GBStr, X:String)) =>* Key:GBStr .
+*** symbolic obligation 73: search
+search [1,3] in GBC-PROOF : goal(dText(dctrl(Key:GBStr, N:Nat, X:String)) == X:String) =>* proved .
+*** symbolic obligation 73: narrowing
+vu-narrow [1,3] in GBC-PROOF : dText(dctrl(Key:GBStr, N:Nat, X:String)) =>* X:String .
+*** symbolic obligation 74: search
+search [1,3] in GBC-PROOF : goal(dText(dctrl(Key:GBStr, N:Nat, X:String)) == X:String) =>* proved .
+*** symbolic obligation 74: narrowing
+vu-narrow [1,3] in GBC-PROOF : dText(dctrl(Key:GBStr, N:Nat, X:String)) =>* X:String .
+*** symbolic obligation 75: search
+search [1,3] in GBC-PROOF : goal(gfxImageFormat(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) == F:GfxFormat) =>* proved .
+*** symbolic obligation 75: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxImageFormat(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) =>* F:GfxFormat .
+*** symbolic obligation 76: search
+search [1,3] in GBC-PROOF : goal(gfxImageFormat(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) == F:GfxFormat) =>* proved .
+*** symbolic obligation 76: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxImageFormat(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) =>* F:GfxFormat .
+*** symbolic obligation 77: search
+search [1,3] in GBC-PROOF : goal(gfxImageScale(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) == Scale:Nat) =>* proved .
+*** symbolic obligation 77: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxImageScale(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) =>* Scale:Nat .
+*** symbolic obligation 78: search
+search [1,3] in GBC-PROOF : goal(gfxImageScale(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) == Scale:Nat) =>* proved .
+*** symbolic obligation 78: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxImageScale(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) =>* Scale:Nat .
+*** symbolic obligation 79: search
+search [1,3] in GBC-PROOF : goal(gfxImagePalette(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) == Pal:GBStr) =>* proved .
+*** symbolic obligation 79: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxImagePalette(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) =>* Pal:GBStr .
+*** symbolic obligation 80: search
+search [1,3] in GBC-PROOF : goal(gfxImagePalette(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) == Pal:GBStr) =>* proved .
+*** symbolic obligation 80: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxImagePalette(gfxBlockImage(Data:GBStr, F:GfxFormat, Count:Nat, Cols:Nat, Pal:GBStr, Scale:Nat)) =>* Pal:GBStr .
+*** symbolic obligation 81: search
+search [1,3] in GBC-PROOF : goal(gfxFormatBpp(gfxPlanar(B:Nat, W:Nat, H:Nat, PL:Nat, PB:Nat)) == B:Nat) =>* proved .
+*** symbolic obligation 81: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxFormatBpp(gfxPlanar(B:Nat, W:Nat, H:Nat, PL:Nat, PB:Nat)) =>* B:Nat .
+*** symbolic obligation 82: search
+search [1,3] in GBC-PROOF : goal(gfxFormatBpp(gfxPlanar(B:Nat, W:Nat, H:Nat, PL:Nat, PB:Nat)) == B:Nat) =>* proved .
+*** symbolic obligation 82: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxFormatBpp(gfxPlanar(B:Nat, W:Nat, H:Nat, PL:Nat, PB:Nat)) =>* B:Nat .
+*** symbolic obligation 83: search
+search [1,3] in GBC-PROOF : goal(gfxFormatWidth(gfxPacked(B:Nat, W:Nat, H:Nat, S:Nat)) == W:Nat) =>* proved .
+*** symbolic obligation 83: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxFormatWidth(gfxPacked(B:Nat, W:Nat, H:Nat, S:Nat)) =>* W:Nat .
+*** symbolic obligation 84: search
+search [1,3] in GBC-PROOF : goal(gfxFormatWidth(gfxPacked(B:Nat, W:Nat, H:Nat, S:Nat)) == W:Nat) =>* proved .
+*** symbolic obligation 84: narrowing
+vu-narrow [1,3] in GBC-PROOF : gfxFormatWidth(gfxPacked(B:Nat, W:Nat, H:Nat, S:Nat)) =>* W:Nat .
+*** symbolic obligation 85: search
+search [1,3] in GBC-PROOF : goal(mstreamLimit(mstream(Name:String, E:MEndian, Limit:Nat, Specs:MSpecs)) == Limit:Nat) =>* proved .
+*** symbolic obligation 85: narrowing
+vu-narrow [1,3] in GBC-PROOF : mstreamLimit(mstream(Name:String, E:MEndian, Limit:Nat, Specs:MSpecs)) =>* Limit:Nat .
+*** symbolic obligation 86: search
+search [1,3] in GBC-PROOF : goal(mstreamLimit(mstream(Name:String, E:MEndian, Limit:Nat, Specs:MSpecs)) == Limit:Nat) =>* proved .
+*** symbolic obligation 86: narrowing
+vu-narrow [1,3] in GBC-PROOF : mstreamLimit(mstream(Name:String, E:MEndian, Limit:Nat, Specs:MSpecs)) =>* Limit:Nat .
+*** symbolic obligation 87: search
+search [1,3] in GBC-PROOF : goal(msOperands(msWave(Op:Nat, Width:Nat)) == Width:Nat) =>* proved .
+*** symbolic obligation 87: narrowing
+vu-narrow [1,3] in GBC-PROOF : msOperands(msWave(Op:Nat, Width:Nat)) =>* Width:Nat .
+*** symbolic obligation 88: search
+search [1,3] in GBC-PROOF : goal(msOperands(msWave(Op:Nat, Width:Nat)) == Width:Nat) =>* proved .
+*** symbolic obligation 88: narrowing
+vu-narrow [1,3] in GBC-PROOF : msOperands(msWave(Op:Nat, Width:Nat)) =>* Width:Nat .
+*** symbolic obligation 89: search
+search [1,3] in GBC-PROOF : goal(glW(gl(W:Nat, H:Nat, Rows:GBStr)) == W:Nat) =>* proved .
+*** symbolic obligation 89: narrowing
+vu-narrow [1,3] in GBC-PROOF : glW(gl(W:Nat, H:Nat, Rows:GBStr)) =>* W:Nat .
+*** symbolic obligation 90: search
+search [1,3] in GBC-PROOF : goal(glW(gl(W:Nat, H:Nat, Rows:GBStr)) == W:Nat) =>* proved .
+*** symbolic obligation 90: narrowing
+vu-narrow [1,3] in GBC-PROOF : glW(gl(W:Nat, H:Nat, Rows:GBStr)) =>* W:Nat .
+*** symbolic obligation 91: search
+search [1,3] in GBC-PROOF : goal(glH(gl(W:Nat, H:Nat, Rows:GBStr)) == H:Nat) =>* proved .
+*** symbolic obligation 91: narrowing
+vu-narrow [1,3] in GBC-PROOF : glH(gl(W:Nat, H:Nat, Rows:GBStr)) =>* H:Nat .
+*** symbolic obligation 92: search
+search [1,3] in GBC-PROOF : goal(glH(gl(W:Nat, H:Nat, Rows:GBStr)) == H:Nat) =>* proved .
+*** symbolic obligation 92: narrowing
+vu-narrow [1,3] in GBC-PROOF : glH(gl(W:Nat, H:Nat, Rows:GBStr)) =>* H:Nat .
+*** obligation 1: search
+search [1,1] in GBC-PROOF : goal(gbLen(gb("GBC")) == 3) =>* proved .
+*** obligation 1: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLen(gb("GBC")) =>* 3 .
+*** obligation 2: search
+search [1,1] in GBC-PROOF : goal(dump(gb("GBC")) == "47 42 43") =>* proved .
+*** obligation 2: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(gb("GBC")) =>* "47 42 43" .
+*** obligation 3: search
+search [1,1] in GBC-PROOF : goal(str(gb("GBC")) == "GBC") =>* proved .
+*** obligation 3: narrowing
+vu-narrow [1,1] in GBC-PROOF : str(gb("GBC")) =>* "GBC" .
+*** obligation 4: search
+search [1,1] in GBC-PROOF : goal(dump(parseHex("47 42 43")) == dump(gb("GBC"))) =>* proved .
+*** obligation 4: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(parseHex("47 42 43")) =>* dump(gb("GBC")) .
+*** obligation 5: search
+search [1,1] in GBC-PROOF : goal(dump(parseHex("474243")) == dump(gb("GBC"))) =>* proved .
+*** obligation 5: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(parseHex("474243")) =>* dump(gb("GBC")) .
+*** obligation 6: search
+search [1,1] in GBC-PROOF : goal(dump(parseHex("47:42:43")) == dump(gb("GBC"))) =>* proved .
+*** obligation 6: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(parseHex("47:42:43")) =>* dump(gb("GBC")) .
+*** obligation 7: search
+search [1,1] in GBC-PROOF : goal(dump(parseHex("4G 2B")) == "42") =>* proved .
+*** obligation 7: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(parseHex("4G 2B")) =>* "42" .
+*** obligation 8: search
+search [1,1] in GBC-PROOF : goal(slice(parseHex("00 11 22 33 44"), 1, 3) == parseHex("11 22 33")) =>* proved .
+*** obligation 8: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(parseHex("00 11 22 33 44"), 1, 3) =>* parseHex("11 22 33") .
+*** obligation 9: search
+search [1,1] in GBC-PROOF : goal(take(parseHex("00 11 22"), 2) == parseHex("00 11")) =>* proved .
+*** obligation 9: narrowing
+vu-narrow [1,1] in GBC-PROOF : take(parseHex("00 11 22"), 2) =>* parseHex("00 11") .
+*** obligation 10: search
+search [1,1] in GBC-PROOF : goal(drop(parseHex("00 11 22"), 1) == parseHex("11 22")) =>* proved .
+*** obligation 10: narrowing
+vu-narrow [1,1] in GBC-PROOF : drop(parseHex("00 11 22"), 1) =>* parseHex("11 22") .
+*** obligation 11: search
+search [1,1] in GBC-PROOF : goal(replace(parseHex("00 11 22 33"), 1, 2, parseHex("aa bb cc")) == parseHex("00 aa bb cc 33")) =>* proved .
+*** obligation 11: narrowing
+vu-narrow [1,1] in GBC-PROOF : replace(parseHex("00 11 22 33"), 1, 2, parseHex("aa bb cc")) =>* parseHex("00 aa bb cc 33") .
+*** obligation 12: search
+search [1,1] in GBC-PROOF : goal(dump(gbRepeat(170, 3)) == "aa aa aa") =>* proved .
+*** obligation 12: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(gbRepeat(170, 3)) =>* "aa aa aa" .
+*** obligation 13: search
+search [1,1] in GBC-PROOF : goal(zeros(3) == parseHex("00 00 00")) =>* proved .
+*** obligation 13: narrowing
+vu-narrow [1,1] in GBC-PROOF : zeros(3) =>* parseHex("00 00 00") .
+*** obligation 14: search
+search [1,1] in GBC-PROOF : goal(hex(10) == "0a") =>* proved .
+*** obligation 14: narrowing
+vu-narrow [1,1] in GBC-PROOF : hex(10) =>* "0a" .
+*** obligation 15: search
+search [1,1] in GBC-PROOF : goal(hex(255) == "ff") =>* proved .
+*** obligation 15: narrowing
+vu-narrow [1,1] in GBC-PROOF : hex(255) =>* "ff" .
+*** obligation 16: search
+search [1,1] in GBC-PROOF : goal(hex4(4660) == "1234") =>* proved .
+*** obligation 16: narrowing
+vu-narrow [1,1] in GBC-PROOF : hex4(4660) =>* "1234" .
+*** obligation 17: search
+search [1,1] in GBC-PROOF : goal(hex8(305419896) == "12345678") =>* proved .
+*** obligation 17: narrowing
+vu-narrow [1,1] in GBC-PROOF : hex8(305419896) =>* "12345678" .
+*** obligation 18: search
+search [1,1] in GBC-PROOF : goal(sumBytes(parseHex("01 02 03")) == 6) =>* proved .
+*** obligation 18: narrowing
+vu-narrow [1,1] in GBC-PROOF : sumBytes(parseHex("01 02 03")) =>* 6 .
+*** obligation 19: search
+search [1,1] in GBC-PROOF : goal(at(parseHex("10 20"), 5) == 0) =>* proved .
+*** obligation 19: narrowing
+vu-narrow [1,1] in GBC-PROOF : at(parseHex("10 20"), 5) =>* 0 .
+*** obligation 20: search
+search [1,1] in GBC-PROOF : goal(gbFind(parseHex("00 11 22 33"), parseHex("22 33")) == 2) =>* proved .
+*** obligation 20: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbFind(parseHex("00 11 22 33"), parseHex("22 33")) =>* 2 .
+*** obligation 21: search
+search [1,1] in GBC-PROOF : goal(gbFind(parseHex("00 11"), parseHex("ff")) == -1) =>* proved .
+*** obligation 21: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbFind(parseHex("00 11"), parseHex("ff")) =>* -1 .
+*** obligation 22: search
+search [1,1] in GBC-PROOF : goal(startsWith(parseHex("00 11 22"), parseHex("00 11")) == true) =>* proved .
+*** obligation 22: narrowing
+vu-narrow [1,1] in GBC-PROOF : startsWith(parseHex("00 11 22"), parseHex("00 11")) =>* true .
+*** obligation 23: search
+search [1,1] in GBC-PROOF : goal(startsWith(parseHex("00 11 22"), parseHex("00 22")) == false) =>* proved .
+*** obligation 23: narrowing
+vu-narrow [1,1] in GBC-PROOF : startsWith(parseHex("00 11 22"), parseHex("00 22")) =>* false .
+*** obligation 24: search
+search [1,1] in GBC-PROOF : goal(gbTitle(goodRom) == "TESTGAME") =>* proved .
+*** obligation 24: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbTitle(goodRom) =>* "TESTGAME" .
+*** obligation 25: search
+search [1,1] in GBC-PROOF : goal(gbCgbFlag(goodRom) == 0) =>* proved .
+*** obligation 25: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbCgbFlag(goodRom) =>* 0 .
+*** obligation 26: search
+search [1,1] in GBC-PROOF : goal(platform(goodRom) == "DMG") =>* proved .
+*** obligation 26: narrowing
+vu-narrow [1,1] in GBC-PROOF : platform(goodRom) =>* "DMG" .
+*** obligation 27: search
+search [1,1] in GBC-PROOF : goal(platform(setCgbFlag(goodRom, 128)) == "CGB-compatible") =>* proved .
+*** obligation 27: narrowing
+vu-narrow [1,1] in GBC-PROOF : platform(setCgbFlag(goodRom, 128)) =>* "CGB-compatible" .
+*** obligation 28: search
+search [1,1] in GBC-PROOF : goal(platform(setCgbFlag(goodRom, 192)) == "CGB-only") =>* proved .
+*** obligation 28: narrowing
+vu-narrow [1,1] in GBC-PROOF : platform(setCgbFlag(goodRom, 192)) =>* "CGB-only" .
+*** obligation 29: search
+search [1,1] in GBC-PROOF : goal(gbCartType(goodRom) == 27) =>* proved .
+*** obligation 29: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbCartType(goodRom) =>* 27 .
+*** obligation 30: search
+search [1,1] in GBC-PROOF : goal(mbcName(gbCartType(goodRom)) == "MBC5+RAM+BATTERY") =>* proved .
+*** obligation 30: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcName(gbCartType(goodRom)) =>* "MBC5+RAM+BATTERY" .
+*** obligation 31: search
+search [1,1] in GBC-PROOF : goal(mbcName(0) == "ROM ONLY") =>* proved .
+*** obligation 31: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcName(0) =>* "ROM ONLY" .
+*** obligation 32: search
+search [1,1] in GBC-PROOF : goal(mbcName(1) == "MBC1") =>* proved .
+*** obligation 32: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcName(1) =>* "MBC1" .
+*** obligation 33: search
+search [1,1] in GBC-PROOF : goal(mbcName(19) == "MBC3+RAM+BATTERY") =>* proved .
+*** obligation 33: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcName(19) =>* "MBC3+RAM+BATTERY" .
+*** obligation 34: search
+search [1,1] in GBC-PROOF : goal(mbcName(32) == "MBC6") =>* proved .
+*** obligation 34: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcName(32) =>* "MBC6" .
+*** obligation 35: search
+search [1,1] in GBC-PROOF : goal(mbcName(34) == "MBC7+SENSOR+RUMBLE+RAM+BATTERY") =>* proved .
+*** obligation 35: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcName(34) =>* "MBC7+SENSOR+RUMBLE+RAM+BATTERY" .
+*** obligation 36: search
+search [1,1] in GBC-PROOF : goal(mbcName(99) == "UNKNOWN(63)") =>* proved .
+*** obligation 36: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcName(99) =>* "UNKNOWN(63)" .
+*** obligation 37: search
+search [1,1] in GBC-PROOF : goal(gbLicNew(goodRom) == "00") =>* proved .
+*** obligation 37: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLicNew(goodRom) =>* "00" .
+*** obligation 38: search
+search [1,1] in GBC-PROOF : goal(romSizeKb(0) == 32) =>* proved .
+*** obligation 38: narrowing
+vu-narrow [1,1] in GBC-PROOF : romSizeKb(0) =>* 32 .
+*** obligation 39: search
+search [1,1] in GBC-PROOF : goal(romSizeKb(5) == 1024) =>* proved .
+*** obligation 39: narrowing
+vu-narrow [1,1] in GBC-PROOF : romSizeKb(5) =>* 1024 .
+*** obligation 40: search
+search [1,1] in GBC-PROOF : goal(romSizeBytes(1) == 65536) =>* proved .
+*** obligation 40: narrowing
+vu-narrow [1,1] in GBC-PROOF : romSizeBytes(1) =>* 65536 .
+*** obligation 41: search
+search [1,1] in GBC-PROOF : goal(ramSizeBytes(0) == 0) =>* proved .
+*** obligation 41: narrowing
+vu-narrow [1,1] in GBC-PROOF : ramSizeBytes(0) =>* 0 .
+*** obligation 42: search
+search [1,1] in GBC-PROOF : goal(ramSizeBytes(2) == 8192) =>* proved .
+*** obligation 42: narrowing
+vu-narrow [1,1] in GBC-PROOF : ramSizeBytes(2) =>* 8192 .
+*** obligation 43: search
+search [1,1] in GBC-PROOF : goal(ramSizeBytes(4) == 131072) =>* proved .
+*** obligation 43: narrowing
+vu-narrow [1,1] in GBC-PROOF : ramSizeBytes(4) =>* 131072 .
+*** obligation 44: search
+search [1,1] in GBC-PROOF : goal(hdrChecksumOk(goodRom) == true) =>* proved .
+*** obligation 44: narrowing
+vu-narrow [1,1] in GBC-PROOF : hdrChecksumOk(goodRom) =>* true .
+*** obligation 45: search
+search [1,1] in GBC-PROOF : goal(globalChecksumOk(goodRom) == true) =>* proved .
+*** obligation 45: narrowing
+vu-narrow [1,1] in GBC-PROOF : globalChecksumOk(goodRom) =>* true .
+*** obligation 46: search
+search [1,1] in GBC-PROOF : goal(hdrChecksumOk(rawRom) == false) =>* proved .
+*** obligation 46: narrowing
+vu-narrow [1,1] in GBC-PROOF : hdrChecksumOk(rawRom) =>* false .
+*** obligation 47: search
+search [1,1] in GBC-PROOF : goal(hdrChecksumOk(fixHeaderChecksum(rawRom)) == true) =>* proved .
+*** obligation 47: narrowing
+vu-narrow [1,1] in GBC-PROOF : hdrChecksumOk(fixHeaderChecksum(rawRom)) =>* true .
+*** obligation 48: search
+search [1,1] in GBC-PROOF : goal(globalChecksumOk(fixGlobalChecksum(rawRom)) == true) =>* proved .
+*** obligation 48: narrowing
+vu-narrow [1,1] in GBC-PROOF : globalChecksumOk(fixGlobalChecksum(rawRom)) =>* true .
+*** obligation 49: search
+search [1,1] in GBC-PROOF : goal(hdrChecksumOk(fixChecksums(rawRom)) == true) =>* proved .
+*** obligation 49: narrowing
+vu-narrow [1,1] in GBC-PROOF : hdrChecksumOk(fixChecksums(rawRom)) =>* true .
+*** obligation 50: search
+search [1,1] in GBC-PROOF : goal(globalChecksumOk(fixChecksums(rawRom)) == true) =>* proved .
+*** obligation 50: narrowing
+vu-narrow [1,1] in GBC-PROOF : globalChecksumOk(fixChecksums(rawRom)) =>* true .
+*** obligation 51: search
+search [1,1] in GBC-PROOF : goal(hdrChecksumCalc(goodRom) == gbHeaderChecksum(goodRom)) =>* proved .
+*** obligation 51: narrowing
+vu-narrow [1,1] in GBC-PROOF : hdrChecksumCalc(goodRom) =>* gbHeaderChecksum(goodRom) .
+*** obligation 52: search
+search [1,1] in GBC-PROOF : goal(globalChecksumCalc(goodRom) == gbGlobalChecksum(goodRom)) =>* proved .
+*** obligation 52: narrowing
+vu-narrow [1,1] in GBC-PROOF : globalChecksumCalc(goodRom) =>* gbGlobalChecksum(goodRom) .
+*** obligation 53: search
+search [1,1] in GBC-PROOF : goal(gbTitle(setTitle(goodRom, "NEW")) == "NEW") =>* proved .
+*** obligation 53: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbTitle(setTitle(goodRom, "NEW")) =>* "NEW" .
+*** obligation 54: search
+search [1,1] in GBC-PROOF : goal(gbCgbFlag(setCgbFlag(goodRom, 128)) == 128) =>* proved .
+*** obligation 54: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbCgbFlag(setCgbFlag(goodRom, 128)) =>* 128 .
+*** obligation 55: search
+search [1,1] in GBC-PROOF : goal(gbCartType(setCartType(goodRom, 1)) == 1) =>* proved .
+*** obligation 55: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbCartType(setCartType(goodRom, 1)) =>* 1 .
+*** obligation 56: search
+search [1,1] in GBC-PROOF : goal(gbTitle(setCgbFlag(goodRom, 128)) == "TESTGAME") =>* proved .
+*** obligation 56: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbTitle(setCgbFlag(goodRom, 128)) =>* "TESTGAME" .
+*** obligation 57: search
+search [1,1] in GBC-PROOF : goal(ckPart16(true, 51200) == "OK:c800") =>* proved .
+*** obligation 57: narrowing
+vu-narrow [1,1] in GBC-PROOF : ckPart16(true, 51200) =>* "OK:c800" .
+*** obligation 58: search
+search [1,1] in GBC-PROOF : goal(headerInfo(goodRom) == "title=[TESTGAME] platform=DMG cart=MBC5+RAM+BATTERY rom=32KB ram=0B"
+   + " ver=0 hdrCk=OK:12 calc=12 globCk=OK:02e7 calc=02e7") =>* proved .
+*** obligation 58: narrowing
+vu-narrow [1,1] in GBC-PROOF : headerInfo(goodRom) =>* "title=[TESTGAME] platform=DMG cart=MBC5+RAM+BATTERY rom=32KB ram=0B"
    + " ver=0 hdrCk=OK:12 calc=12 globCk=OK:02e7 calc=02e7" .
-
-*** ---------------------------------------------------------------------------
-*** Банки и адресное пространство
-*** ---------------------------------------------------------------------------
-reduce romBanks(bankedRom) == 3 .
-reduce gbLen(bank(bankedRom, 1)) == 16384 .
-reduce at(bank(bankedRom, 1), 5) == 17 .
-reduce at(bank(bankedRom, 2), 16383) == 34 .
-reduce bank(bankedRom, 3) == eps .
-reduce fileOffset(2, 5) == 32773 .
-reduce bankOfOffset(32773) == 2 .
-reduce byteAt(bankedRom, 32773) == 34 .
-reduce romAt(bankedRom, 0, 0) == 0 .
-reduce romAt(bankedRom, 16384, 1) == 17 .
-reduce romAt(bankedRom, 16384, 2) == 34 .
-reduce romAt(bankedRom, 40000, 2) == 0 .
-reduce romWordAt(bankedRom, 16384, 1) == 4369 .
-reduce wordLE(parseHex("34 12"), 0) == 4660 .
-reduce wordBE(parseHex("34 12"), 0) == 13330 .
-reduce dwordLE(parseHex("78 56 34 12"), 0) == 305419896 .
-reduce region(0) == "ROM0" .
-reduce region(16400) == "ROMX" .
-reduce region(33000) == "VRAM" .
-reduce region(50000) == "WRAM0" .
-reduce region(65535) == "IE" .
-reduce mbcRomBank(mbcSetRomBank(initMBC, 0)) == 1 .
-reduce mbcRomBank(mbcSetRomBank(initMBC, 7)) == 7 .
-reduce mbcRamBank(mbcSetRamBank(initMBC, 3)) == 3 .
-reduce romAtMB(bankedRom, 16384, mbcSetRomBank(initMBC, 2)) == 34 .
-
-*** ---------------------------------------------------------------------------
-*** Таблицы символов и текст
-*** ---------------------------------------------------------------------------
-reduce tSize(demoTable) == 7 .
-reduce tFind(demoTable, 65) == "A" .
-reduce tFind(demoTable, 80) == "" .
-reduce hasEntry(demoTable, 66) == true .
-reduce hasEntry(demoTable, 67) == false .
-reduce decode(parseHex("41 42 43 00"), demoTable) == "AB<43><END>" .
-reduce decodeRaw(parseHex("41 43"), demoTable) == "AC" .
-reduce decodeUntil(parseHex("41 42 00 41"), demoTable, (0)) == "AB" .
-reduce decodeN(parseHex("41 42 00 41"), 3, demoTable) == "AB<END>" .
-reduce decode(gb("Hi"), asciiTable) == "Hi" .
-reduce dump(encode("Hi", asciiTable)) == "48 69" .
-reduce tSize(asciiTable) == 95 .
-reduce encode("ab", demoTable) == parseHex("61 62") .
-reduce encode("aB", demoTable) == parseHex("61 42") .
-reduce encode("z", demoTable) == parseHex("3f") .
-reduce decode(encode("ABba", demoTable), demoTable) == "ABba" .
-reduce unescape("a\\nb") == "a" + char(10) + "b" .
-reduce unescape("\\x41\\x42") == "AB" .
-reduce tFind(demoTable, 128) == "A" .
-reduce tFind(demoTable, 79) == "<NL>" .
-
-*** ---------------------------------------------------------------------------
-*** Текст в ROM: указатели, свободное место, скрипты
-*** ---------------------------------------------------------------------------
-reduce derefPtr(textRom, 16, 1) == 16640 .
-reduce hex4(wordLE16(textRom, 16)) == "4100" .
-reduce readPtrString(textRom, 16, 1, asciiTable, (0)) == "HI" .
-reduce bankUsed(textRom, 1) == 259 .
-reduce freeStart(textRom, 1) == 16643 .
-reduce freeSpace(textRom, 1) == sd(16384, 259) .
-reduce freeSpace(textRom, 2) == 16383 .
-reduce findFreeBank(textRom, 100) == 1 .
-reduce findFreeBank(textRom, 16384) == -1 .
-
-reduce readPtrString(insRom, 16, 1, asciiTable, (0)) == "HELLO" .
-reduce hex4(wordLE16(insRom, 16)) == hex4(ptrValueFor(1, 16643)) .
-reduce freeSpace(insRom, 1) == sd(16384, 265) .
-reduce slice(insRom, 16640, 3) == parseHex("48 49 00") .     *** старая строка цела
-
-reduce scriptFits(textRom, scriptGood) == true .
-reduce scriptStats(textRom, scriptGood) == 2 .
-reduce readPtrString(applyScript(textRom, scriptGood), 16, 1, asciiTable, (0)) == "XYZ" .
-reduce hex4(wordLE16(applyScript(textRom, scriptGood), 16)) == "413c" .
-reduce freeSpace(applyScript(textRom, scriptGood), 1) == 16064 .
-reduce applyScript(textRom, pnil) == textRom .
-
-reduce scriptFits(textRom, scriptMixed) == false .
-reduce scriptStats(textRom, scriptMixed) == 2 .
-reduce slice(applyScript(textRom, scriptMixed), 16, 2) == parseHex("00 42") .
-reduce slice(applyScript(textRom, scriptMixed), 100, 2) == parseHex("00 00") .
-reduce slice(applyScript(textRom, scriptMixed), 102, 2) == parseHex("be ef") .
-
-*** ---------------------------------------------------------------------------
-*** Патчи: diff, IPS, BPS
-*** ---------------------------------------------------------------------------
-reduce scriptFits(romA, diffRom(romA, romB)) == true .
-reduce ipsApply(romA, ipsMake(diffRom(romA, romB))) == romB .
-reduce ipsApply(romB, ipsMake(diffRom(romB, romA))) == romA .
-reduce ipsRecs(ipsMake(diffRom(romA, romB))) == 2 .
-reduce take(ipsMake(diffRom(romA, romB)), 5) == gb("PATCH") .
-reduce take(drop(ipsMake(diffRom(romA, romB)),
-                 sd(gbLen(ipsMake(diffRom(romA, romB))), 3)), 3) == gb("EOF") .
-reduce diffRom(romA, romA) == pnil .
-reduce ipsMake(pnil) == gb("PATCH") ∙ gb("EOF") .
-reduce ipsApply(romA, ipsMake(pnil)) == romA .
-reduce ipsApply(romA, gb("NOTAPATCH")) == romA .
-
-reduce slice(ipsApply(zeros(8192), ipsRle), 4096, 4) == parseHex("ee ee ee ee") .
-reduce slice(ipsApply(zeros(8192), ipsRle), 4100, 1) == parseHex("00") .
-reduce ipsRecs(ipsRle) == 1 .
-
-reduce bpsIsBps(bpsDemo) == true .
-reduce bpsSrcSize(bpsDemo) == 256 .
-reduce bpsDstSize(bpsDemo) == 512 .
-reduce bpsInfo(bpsDemo) == "BPS1 src=256 dst=512" .
-reduce bpsInfo(gb("XXXX")) == "not a BPS1 patch" .
-
-*** ---------------------------------------------------------------------------
-*** Сквозной сценарий: заголовок + строка + суммы + патч
-*** ---------------------------------------------------------------------------
-reduce gbTitle(finalRom) == "PATCHED" .
-reduce hdrChecksumOk(finalRom) == true .
-reduce globalChecksumOk(finalRom) == true .
-reduce readPtrString(finalRom, 16, 1, asciiTable, (0)) == "HELLO WORLD" .
-reduce scriptFits(finalRom, diffRom(finalRom, goodRom)) == true .
-reduce ipsApply(finalRom, ipsMake(diffRom(finalRom, goodRom))) == goodRom .
-
-*** ---------------------------------------------------------------------------
-*** VLN (gbc-num) и побитовые утилиты (gbc-bits)
-*** ---------------------------------------------------------------------------
-reduce nrVal(decodeNum(parseHex("ff"), 1000000)) == 127 .
-reduce nrVal(decodeNum(parseHex("00 81"), 1000000)) == 256 .
-reduce nrVal(decodeNum(parseHex("00 83"), 1000000)) == 512 .
-reduce nrVal(decodeNum(parseHex("7f 80"), 1000000)) == 255 .
-reduce nrVal(decodeNum(parseHex("00 ff"), 1000000)) == 16384 .
-reduce encodeNum(127) == parseHex("ff") .
-reduce encodeNum(128) == parseHex("00 80") .
-reduce encodeNum(256) == parseHex("00 81") .
-reduce nrVal(decodeNum(encodeNum(524288), 10000000)) == 524288 .
-reduce signedDecode(2) == 1 .
-reduce signedDecode(3) == -1 .
-reduce signedDecode(6) == 3 .
-reduce signedDecode(7) == -3 .
-reduce signedEncode(-1) == 3 .
-reduce signedEncode(3) == 6 .
-reduce signedEncode(-3) == 7 .
-reduce bitAt(13, 0) == 1 .
-reduce bitAt(13, 2) == 1 .
-reduce bitAt(13, 1) == 0 .
-reduce crc32(gb("123456789")) == 3421780262 .
-reduce crc32(eps) == 0 .
-reduce xor8(170, 85) == 255 .
-reduce bits(255, 3, 4) == 15 .
-reduce dump(le32(305419896)) == "78 56 34 12" .
-reduce rdLE32(le32(305419896), 0) == 305419896 .
-reduce rdBE32(be32(305419896), 0) == 305419896 .
-
-*** ---------------------------------------------------------------------------
-*** UPS: эталонный патч Flips, проверка и применение в обе стороны
-*** ---------------------------------------------------------------------------
-reduce upsIsUps(upsMake(flipsSrc, flipsDst)) == true .
-reduce upsSrcSize(upsMake(flipsSrc, flipsDst)) == 96 .
-reduce upsDstSize(upsMake(flipsSrc, flipsDst)) == 96 .
-reduce upsPatchCrcOk(upsMake(flipsSrc, flipsDst)) == true .
-reduce upsPatchCrcOk(replace(upsMake(flipsSrc, flipsDst), 6, 1, p(0))) == false .
-reduce upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) == flipsDst .
-reduce upsApply(flipsDst, upsMake(flipsSrc, flipsDst)) == flipsSrc .
-reduce upsApply(flipsSrc, gb("UPS1")) == flipsSrc .
-reduce upsTest(flipsSrc, upsMake(flipsSrc, flipsDst)) == "OK UPS forward dst=96" .
-reduce upsTest(flipsDst, upsMake(flipsSrc, flipsDst)) == "OK UPS backward dst=96" .
-reduce upsTest(gb("nope"), upsMake(flipsSrc, flipsDst)) == "UPS: source mismatch" .
-reduce upsApply(flipsSrc, upsMake(flipsSrc, flipsSrc)) == flipsSrc .
-reduce upsTest(flipsSrc, upsMake(flipsSrc, flipsSrc)) == "OK UPS forward dst=96" .
-
-*** ---------------------------------------------------------------------------
-*** BPS: эталонный патч Flips, применение и дизассемблер
-*** ---------------------------------------------------------------------------
-reduce bpsIsBps(flipsBps) == true .
-reduce bpsCheck(flipsBps) == "OK BPS src=96 dst=96 meta=0 crcSrc=5875727f crcDst=a5ceaa83 crcPatch=77ac4f49" .
-reduce bpsTest(flipsSrc, flipsBps) == "OK BPS dst=96" .
-reduce bpsApply(flipsSrc, flipsBps) == flipsDst .
-reduce patchApply(flipsSrc, flipsBps) == flipsDst .
-reduce bpsMeta(flipsBps) == eps .
-reduce bpsPatchCrcOk(replace(flipsBps, 6, 1, p(0))) == false .
-reduce bpsDisasm(flipsBps) == "SourceRead len=4; TargetRead len=4; SourceRead len=36; TargetRead len=8; SourceRead len=29; TargetCopy len=15 delta=80; " .
-reduce bpsApply(flipsSrc, gb("BPS1")) == flipsSrc .
-
-*** ---------------------------------------------------------------------------
-*** Круговорот: свой BPS и UPS применяются и своим, и Flips
-*** ---------------------------------------------------------------------------
-reduce bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, eps)) == flipsDst .
-reduce bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, gb("meta"))) == flipsDst .
-reduce bpsMeta(bpsMake(flipsSrc, flipsDst, gb("meta"))) == gb("meta") .
-reduce upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) == flipsDst .
-reduce patchApply(flipsSrc, flipsIps) == flipsDst .
-reduce ipsRecs(flipsIps) == 3 .
-reduce patchType(flipsIps) == "IPS" .
-reduce patchType(flipsBps) == "BPS" .
-reduce patchType(upsMake(flipsSrc, flipsDst)) == "UPS" .
-reduce patchType(gb("XXXXX")) == "unknown" .
-
-*** ---------------------------------------------------------------------------
-*** Графика (gbc-gfx): пиксели, арт, палитры, правка тайла
-*** ---------------------------------------------------------------------------
-reduce tileSize(2) == 16 .
-reduce tileSize(4) == 32 .
-reduce tile2Pixel(gfxT2, 0, 0) == 1 .
-reduce tile2Pixel(gfxT2, 1, 0) == 0 .
-reduce tile2Pixel(gfxT2, 3, 3) == 1 .
-reduce tile2Pixel(gfxT2, 7, 7) == 1 .
-reduce tile4Pixel(gfxT4, 0, 0) == 1 .
-reduce tile4Pixel(gfxT4, 7, 7) == 1 .
-reduce tile4Pixel(gfxT4, 0, 7) == 8 .
-reduce tile4Pixel(gfxT4, 0, 0) == 1 .
-reduce tilePixel(gfxT4, 4, 7, 7) == 1 .
-reduce tilePixel(gfxT2, 2, 3, 3) == 1 .
-reduce tilePixel(gfxT2, 8, 3, 3) == 0 .
-reduce tileArt(gfxT2, 2) == "o.......\n.o......\n..o.....\n...o....\n....o...\n.....o..\n......o.\n.......o\n" .
-reduce tileArtFlat(gfxT2, 2) == "o......./.o....../..o...../...o..../....o.../.....o../......o./.......o" .
-reduce length(tileArtFlat(gfxT2, 2)) == 71 .
-reduce length(tileArt(gfxT2, 2)) == 72 .
-reduce tileRowArt(gfxT2, 2, 0, 0) == "o......." .
-reduce tilesCount(gfxT2, 2) == 1 .
-reduce length(tilesArt(gfxT2 ∙ gfxT2, 2)) == 158 .
-reduce tilesCount(gfxT2 ∙ gfxT2, 2) == 2 .
-reduce rgb555(31, 0, 0) == 31 .
-reduce rgb555(0, 31, 0) == 992 .
-reduce rgb555(0, 0, 31) == 31744 .
-reduce palR(rgb555(7, 9, 11)) == 7 .
-reduce palG(rgb555(7, 9, 11)) == 9 .
-reduce palB(rgb555(7, 9, 11)) == 11 .
-reduce palHex(rgb555(31, 0, 0)) == "#ff0000" .
-reduce palHex(rgb555(0, 31, 0)) == "#00ff00" .
-reduce palHex(rgb555(0, 0, 31)) == "#0000ff" .
-reduce palHex(rgb555(31, 31, 31)) == "#ffffff" .
-reduce palName(rgb555(31, 0, 0)) == "red" .
-reduce palName(rgb555(31, 31, 31)) == "white" .
-reduce palName(rgb555(0, 0, 0)) == "black" .
-reduce palName(rgb555(0, 31, 0)) == "green" .
-reduce palSize(2) == 8 .
-reduce palSize(4) == 16 .
-reduce palGet(palSet(zeros(8), 2, rgb555(31, 0, 0)), 2) == 31 .
-reduce palHexes(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3)
-   == "#ffffff #ff0000 #000000" .
-reduce palNames(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3)
-   == "white red black" .
-reduce tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 0, 0) == 3 .
-reduce tilePixel(editPixel(gfxT2, 2, 7, 7, 2), 2, 7, 7) == 2 .
-reduce tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 7, 7) == 1 .
-reduce tilePixel(editPixel(gfxT4, 4, 0, 0, 12), 4, 0, 0) == 12 .
-reduce tilePixel(editPixel(gfxT4, 4, 7, 7, 15), 4, 7, 7) == 15 .
-reduce tilePixel(editPixel(gfxT4, 4, 0, 7, 14), 4, 7, 7) == 1 .
-reduce gbLen(editPixel(gfxT2, 2, 0, 0, 3)) == 16 .
-reduce setBit(255, 0, 0) == 254 .
-reduce setBit(0, 7, 1) == 128 .
-reduce screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 0, 0) == "o.......o......." .
-reduce screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 1, 0) == ".o.......o......" .
-
-*** ---------------------------------------------------------------------------
-*** Музыка (gbc-music): регистры APU, поток событий, ноты, MIDI
-*** ---------------------------------------------------------------------------
-reduce NR13 == 65299 .
-reduce NR14 == 65300 .
-reduce NR52 == 65318 .
-reduce regName(NR13) == "NR13" .
-reduce regName(NR14) == "NR14" .
-reduce regName(65000) == "FFe8" .
-reduce evKind(1) == "WRITE" .
-reduce evKind(2) == "WAIT" .
-reduce evKind(0) == "END" .
-reduce streamText(apuStream) == "WRITE NR13=40; WRITE NR14=86; WAIT 60; END" .
-reduce streamText(eps) == "END" .
-reduce countWait(apuStream) == 1 .
-reduce totalTicks(apuStream) == 60 .
-reduce ch1Freq(64, 134) == 1600 .
-reduce ch1Trigger(134) == true .
-reduce ch1Trigger(6) == false .
-reduce ch1FreqOf(apuStream) == 1600 .
-reduce regToFreq(1792) == 512 .
-reduce regToFreq(0) == 64 .
-reduce freqToReg(440) == 1751 .
-reduce noteName(57) == "A4" .
-reduce noteName(60) == "C5" .
-reduce noteName(0) == "C0" .
-reduce noteLetter(11) == "B" .
-reduce noteFreq(57) == 440 .
-reduce noteFreq(69) == 867 .
-reduce noteFreq(45) == 216 .
-reduce noteFreq(81) == 1719 .
-reduce nearestNote(440) == 57 .
-reduce nearestNote(880) == 69 .
-reduce nearestNote(261) == 48 .
-reduce dump(mvlq(0)) == "00" .
-reduce dump(mvlq(127)) == "7f" .
-reduce dump(mvlq(128)) == "81 00" .
-reduce dump(mvlq(1000)) == "87 68" .
-reduce dump(midiHeader(1)) == "4d 54 68 64 00 00 00 06 00 01 00 01 00 18" .
-reduce gbLen(midiFile(apuStream)) == 42 .
-reduce gbLen(midiFromNotes(parseHex("39 18 3c 18"))) == 49 .
-reduce slice(midiFile(apuStream), 0, 4) == gb("MThd") .
-reduce slice(midiFile(apuStream), 14, 4) == gb("MTrk") .
-reduce slice(midiFile(apuStream), 22, 7) == parseHex("00 ff 51 03 06 1a 80") .
-reduce slice(midiFile(apuStream), 29, 6) == parseHex("90 32 64 50 80 32") .
-reduce slice(midiFile(apuStream), 36, 4) == parseHex("84 58 00 ff") .
-reduce slice(midiFile(apuStream), 40, 2) == parseHex("2f 00") .
-reduce pad("ab", 4, " ") == "ab  " .
-reduce trackerLine(1, 1, 57) == "1   | ch1 | A4  | 440 Hz" .
-reduce trackerNote(1, 57, 24) == "1   | A4  | 24  | " .
-reduce trackerHeader == "step| note | tick | " .
-
-*** ---------------------------------------------------------------------------
-*** Шрифты: разбор BDF, адаптация, рендер тайлов, вставка в ROM
-*** ---------------------------------------------------------------------------
-reduce gsSize(miniSet) == 3 .
-reduce gsHas(miniSet, 65) == true .
-reduce gsHas(miniSet, 67) == false .
-reduce glW(gsFind(miniSet, 65)) == 8 .
-reduce glH(gsFind(miniSet, 65)) == 8 .
-reduce glPix(gsFind(miniSet, 65), 1, 1) == 0 .
-reduce glPix(gsFind(miniSet, 65), 3, 1) == 1 .
-reduce glPix(gsFind(miniSet, 65), 0, 0) == 0 .
-reduce glRowByte(gsFind(miniSet, 65), 1) == 24 .
-reduce glyphArt(gsFind(miniSet, 65)) == "........\n...##...\n..#..#..\n.#....#.\n.#....#.\n.######.\n.#....#.\n.#....#.\n" .
-reduce dump(tile1FromGlyph(gsFind(miniSet, 65))) == "00 18 24 42 42 7e 42 42" .
-reduce dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) == "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00" .
-reduce dump(tile2FromGlyph(gsFind(miniSet, 65), 2)) == "00 00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42" .
-reduce dump(tile2FromGlyph(gsFind(miniSet, 65), 3)) == "00 00 18 18 24 24 42 42 42 42 7e 7e 42 42 42 42" .
-reduce dump(fontTiles(miniSet, 65, 2, 1)) == "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00 00 00 7c 00 42 00 42 00 7c 00 42 00 42 00 7c 00" .
-reduce dump(fontTiles1(miniSet, 65, 2)) == "00 18 24 42 42 7e 42 42 00 7c 42 42 7c 42 42 7c" .
-reduce gbLen(fontTiles(miniSet, 65, 2, 1)) == 32 .
-reduce fontTbl(65, 3) == "41=A\n42=B\n43=C\n" .
-reduce glH(glTrim(gsFind(miniSet, 33))) == 7 .
-reduce glW(glTrim(gsFind(miniSet, 33))) == 8 .
-reduce glyphArt(glAdapt(gsFind(miniSet, 33), 1)) == "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n" .
-reduce glyphArt(glAdapt(gsFind(miniSet, 33), 0)) == "........\n...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n" .
-reduce glyphArt(glAdapt(gsFind(miniSet, 33), 4)) == "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n" .
-reduce glyphArt(glAdapt(gsFind(miniSet, 33), 3)) == "........\n...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n" .
-reduce glyphArt(glAdapt(gsFind(miniSet, 33), 2)) == "...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n........\n" .
-reduce dump(glRows(glShiftDown(glTrim(gsFind(miniSet, 33)), 3))) == "00 00 00 18 18 18 18 18" .
-reduce dump(slice(fontRom, 16640, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) .
-reduce dump(slice(fontRom, 16656, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 66), 1)) .
-reduce insertFontTiles(bankedRom, zeros(16), 1, 16390) == replace(bankedRom, 16390, 16, zeros(16)) .
-reduce dump(slice(insertFontTilesAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1), 16385, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) .
-reduce dump(slice(applyScript(rawRom, fontPatchAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1, 32)), 32, 2)) == "01 40" .
-reduce dump(slice(applyScript(rawRom, fontPatch(fontTiles(miniSet, 66, 1, 1), 1, 16640, 32)), 32, 2)) == "00 41" .
-
-*** Шрифты: служебные детали разбора и сырые форматы
-reduce trimCR("AB" + char(13)) == "AB" .
-reduce trimCR("AB") == "AB" .
-reduce leadNum(" 12 34") == 12 .
-reduce encVal("ENCODING 65") == 65 .
-reduce encVal("ENCODING -1") == 999 .
-reduce bbxW("BBX 8 16 0 -4") == 8 .
-reduce bbxH("BBX 8 16 0 -4") == 16 .
-reduce isHexLine("7C") == true .
-reduce isHexLine("STARTCHAR") == false .
-reduce lineByte("7C") == 124 .
-reduce gsSize(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2)) == 2 .
-reduce glyphArt(gsFind(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2), 66)) == "########\n########\n########\n########\n########\n########\n########\n########\n" .
-reduce gsSize(psf1Glyphs(parseHex("36 04 00 08") ∙ zeros(8) ∙ zeros(2048))) == 256 .
-reduce gsSize(psf1Glyphs(zeros(16))) == 0 .
-reduce gsSize(bdfParse("")) == 0 .
-reduce glBold(gl(8, 2, parseHex("00 18"))) == gl(8, 2, parseHex("00 1C")) .
-reduce gsAdapt(miniSet, 1) == gsAdapt(miniSet, 1) .
-reduce gsArt(miniSet, 65) == glyphArt(gsFind(miniSet, 65)) .
-
-*** Regression tests for audit findings.
-reduce region(65023) == "ECHO" .
-reduce region(65024) == "OAM" .
-reduce region(65183) == "OAM" .
-reduce region(65184) == "UNUSABLE" .
-reduce region(65279) == "UNUSABLE" .
-reduce region(65280) == "IO" .
-reduce region(65407) == "IO" .
-reduce region(65408) == "HRAM" .
-reduce region(65536) == "INVALID" .
-reduce tHas(tent(65, "A"), 65) == true .
-reduce tHas(tent(65, "A"), 66) == false .
-reduce tFind(parseTbl("41=A" + char(13) + char(10)), 65) == "A" .
-reduce romSizeKb(82) == 1152 .
-reduce romSizeKb(83) == 1280 .
-reduce romSizeKb(84) == 1536 .
-reduce scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) == true .
-reduce scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) == 2 .
-reduce scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == false .
-reduce scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == 1 .
-reduce insertStringAuto(textRom, 16, 99, gb("X"), p(0)) == textRom .
+*** obligation 59: search
+search [1,1] in GBC-PROOF : goal(romBanks(bankedRom) == 3) =>* proved .
+*** obligation 59: narrowing
+vu-narrow [1,1] in GBC-PROOF : romBanks(bankedRom) =>* 3 .
+*** obligation 60: search
+search [1,1] in GBC-PROOF : goal(gbLen(bank(bankedRom, 1)) == 16384) =>* proved .
+*** obligation 60: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLen(bank(bankedRom, 1)) =>* 16384 .
+*** obligation 61: search
+search [1,1] in GBC-PROOF : goal(at(bank(bankedRom, 1), 5) == 17) =>* proved .
+*** obligation 61: narrowing
+vu-narrow [1,1] in GBC-PROOF : at(bank(bankedRom, 1), 5) =>* 17 .
+*** obligation 62: search
+search [1,1] in GBC-PROOF : goal(at(bank(bankedRom, 2), 16383) == 34) =>* proved .
+*** obligation 62: narrowing
+vu-narrow [1,1] in GBC-PROOF : at(bank(bankedRom, 2), 16383) =>* 34 .
+*** obligation 63: search
+search [1,1] in GBC-PROOF : goal(bank(bankedRom, 3) == eps) =>* proved .
+*** obligation 63: narrowing
+vu-narrow [1,1] in GBC-PROOF : bank(bankedRom, 3) =>* eps .
+*** obligation 64: search
+search [1,1] in GBC-PROOF : goal(fileOffset(2, 5) == 32773) =>* proved .
+*** obligation 64: narrowing
+vu-narrow [1,1] in GBC-PROOF : fileOffset(2, 5) =>* 32773 .
+*** obligation 65: search
+search [1,1] in GBC-PROOF : goal(bankOfOffset(32773) == 2) =>* proved .
+*** obligation 65: narrowing
+vu-narrow [1,1] in GBC-PROOF : bankOfOffset(32773) =>* 2 .
+*** obligation 66: search
+search [1,1] in GBC-PROOF : goal(byteAt(bankedRom, 32773) == 34) =>* proved .
+*** obligation 66: narrowing
+vu-narrow [1,1] in GBC-PROOF : byteAt(bankedRom, 32773) =>* 34 .
+*** obligation 67: search
+search [1,1] in GBC-PROOF : goal(romAt(bankedRom, 0, 0) == 0) =>* proved .
+*** obligation 67: narrowing
+vu-narrow [1,1] in GBC-PROOF : romAt(bankedRom, 0, 0) =>* 0 .
+*** obligation 68: search
+search [1,1] in GBC-PROOF : goal(romAt(bankedRom, 16384, 1) == 17) =>* proved .
+*** obligation 68: narrowing
+vu-narrow [1,1] in GBC-PROOF : romAt(bankedRom, 16384, 1) =>* 17 .
+*** obligation 69: search
+search [1,1] in GBC-PROOF : goal(romAt(bankedRom, 16384, 2) == 34) =>* proved .
+*** obligation 69: narrowing
+vu-narrow [1,1] in GBC-PROOF : romAt(bankedRom, 16384, 2) =>* 34 .
+*** obligation 70: search
+search [1,1] in GBC-PROOF : goal(romAt(bankedRom, 40000, 2) == 0) =>* proved .
+*** obligation 70: narrowing
+vu-narrow [1,1] in GBC-PROOF : romAt(bankedRom, 40000, 2) =>* 0 .
+*** obligation 71: search
+search [1,1] in GBC-PROOF : goal(romWordAt(bankedRom, 16384, 1) == 4369) =>* proved .
+*** obligation 71: narrowing
+vu-narrow [1,1] in GBC-PROOF : romWordAt(bankedRom, 16384, 1) =>* 4369 .
+*** obligation 72: search
+search [1,1] in GBC-PROOF : goal(wordLE(parseHex("34 12"), 0) == 4660) =>* proved .
+*** obligation 72: narrowing
+vu-narrow [1,1] in GBC-PROOF : wordLE(parseHex("34 12"), 0) =>* 4660 .
+*** obligation 73: search
+search [1,1] in GBC-PROOF : goal(wordBE(parseHex("34 12"), 0) == 13330) =>* proved .
+*** obligation 73: narrowing
+vu-narrow [1,1] in GBC-PROOF : wordBE(parseHex("34 12"), 0) =>* 13330 .
+*** obligation 74: search
+search [1,1] in GBC-PROOF : goal(dwordLE(parseHex("78 56 34 12"), 0) == 305419896) =>* proved .
+*** obligation 74: narrowing
+vu-narrow [1,1] in GBC-PROOF : dwordLE(parseHex("78 56 34 12"), 0) =>* 305419896 .
+*** obligation 75: search
+search [1,1] in GBC-PROOF : goal(region(0) == "ROM0") =>* proved .
+*** obligation 75: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(0) =>* "ROM0" .
+*** obligation 76: search
+search [1,1] in GBC-PROOF : goal(region(16400) == "ROMX") =>* proved .
+*** obligation 76: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(16400) =>* "ROMX" .
+*** obligation 77: search
+search [1,1] in GBC-PROOF : goal(region(33000) == "VRAM") =>* proved .
+*** obligation 77: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(33000) =>* "VRAM" .
+*** obligation 78: search
+search [1,1] in GBC-PROOF : goal(region(50000) == "WRAM0") =>* proved .
+*** obligation 78: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(50000) =>* "WRAM0" .
+*** obligation 79: search
+search [1,1] in GBC-PROOF : goal(region(65535) == "IE") =>* proved .
+*** obligation 79: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65535) =>* "IE" .
+*** obligation 80: search
+search [1,1] in GBC-PROOF : goal(mbcRomBank(mbcSetRomBank(initMBC, 0)) == 1) =>* proved .
+*** obligation 80: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcRomBank(mbcSetRomBank(initMBC, 0)) =>* 1 .
+*** obligation 81: search
+search [1,1] in GBC-PROOF : goal(mbcRomBank(mbcSetRomBank(initMBC, 7)) == 7) =>* proved .
+*** obligation 81: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcRomBank(mbcSetRomBank(initMBC, 7)) =>* 7 .
+*** obligation 82: search
+search [1,1] in GBC-PROOF : goal(mbcRamBank(mbcSetRamBank(initMBC, 3)) == 3) =>* proved .
+*** obligation 82: narrowing
+vu-narrow [1,1] in GBC-PROOF : mbcRamBank(mbcSetRamBank(initMBC, 3)) =>* 3 .
+*** obligation 83: search
+search [1,1] in GBC-PROOF : goal(romAtMB(bankedRom, 16384, mbcSetRomBank(initMBC, 2)) == 34) =>* proved .
+*** obligation 83: narrowing
+vu-narrow [1,1] in GBC-PROOF : romAtMB(bankedRom, 16384, mbcSetRomBank(initMBC, 2)) =>* 34 .
+*** obligation 84: search
+search [1,1] in GBC-PROOF : goal(smSpecLength(smSpecFor(0)) == 1) =>* proved .
+*** obligation 84: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecLength(smSpecFor(0)) =>* 1 .
+*** obligation 85: search
+search [1,1] in GBC-PROOF : goal(smSpecLength(smSpecFor(1)) == 3) =>* proved .
+*** obligation 85: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecLength(smSpecFor(1)) =>* 3 .
+*** obligation 86: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecFor(62)) == "LD A,d8") =>* proved .
+*** obligation 86: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecFor(62)) =>* "LD A,d8" .
+*** obligation 87: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecFor(195)) == "JP a16") =>* proved .
+*** obligation 87: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecFor(195)) =>* "JP a16" .
+*** obligation 88: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecFor(203)) == "CB") =>* proved .
+*** obligation 88: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecFor(203)) =>* "CB" .
+*** obligation 89: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecFor(32)) == smCondBranch) =>* proved .
+*** obligation 89: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecFor(32)) =>* smCondBranch .
+*** obligation 90: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecFor(205)) == smCall) =>* proved .
+*** obligation 90: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecFor(205)) =>* smCall .
+*** obligation 91: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecFor(201)) == smReturn) =>* proved .
+*** obligation 91: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecFor(201)) =>* smReturn .
+*** obligation 92: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecFor(16)) == smStop) =>* proved .
+*** obligation 92: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecFor(16)) =>* smStop .
+*** obligation 93: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecFor(233)) == smDynamic) =>* proved .
+*** obligation 93: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecFor(233)) =>* smDynamic .
+*** obligation 94: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecFor(211)) == smIllegal) =>* proved .
+*** obligation 94: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecFor(211)) =>* smIllegal .
+*** obligation 95: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecFor(199)) == smRestart) =>* proved .
+*** obligation 95: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecFor(199)) =>* smRestart .
+*** obligation 96: search
+search [1,1] in GBC-PROOF : goal(smSpecOperand(smSpecFor(24)) == smR8) =>* proved .
+*** obligation 96: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecOperand(smSpecFor(24)) =>* smR8 .
+*** obligation 97: search
+search [1,1] in GBC-PROOF : goal(smSpecOperand(smSpecFor(232)) == smS8) =>* proved .
+*** obligation 97: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecOperand(smSpecFor(232)) =>* smS8 .
+*** obligation 98: search
+search [1,1] in GBC-PROOF : goal(smSpecTarget(smSpecFor(255)) == 56) =>* proved .
+*** obligation 98: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecTarget(smSpecFor(255)) =>* 56 .
+*** obligation 99: search
+search [1,1] in GBC-PROOF : goal(smFlowName(smCondBranch) == "branch-conditional") =>* proved .
+*** obligation 99: narrowing
+vu-narrow [1,1] in GBC-PROOF : smFlowName(smCondBranch) =>* "branch-conditional" .
+*** obligation 100: search
+search [1,1] in GBC-PROOF : goal(smOperandName(smA16) == "a16") =>* proved .
+*** obligation 100: narrowing
+vu-narrow [1,1] in GBC-PROOF : smOperandName(smA16) =>* "a16" .
+*** obligation 101: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecAt(parseHex("cb 00"), 0)) == "RLC B") =>* proved .
+*** obligation 101: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecAt(parseHex("cb 00"), 0)) =>* "RLC B" .
+*** obligation 102: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecAt(parseHex("cb 7e"), 0)) == "BIT 7,(HL)") =>* proved .
+*** obligation 102: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecAt(parseHex("cb 7e"), 0)) =>* "BIT 7,(HL)" .
+*** obligation 103: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecAt(parseHex("cb c6"), 0)) == "SET 0,(HL)") =>* proved .
+*** obligation 103: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecAt(parseHex("cb c6"), 0)) =>* "SET 0,(HL)" .
+*** obligation 104: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecAt(parseHex("cb ff"), 0)) == "SET 7,A") =>* proved .
+*** obligation 104: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecAt(parseHex("cb ff"), 0)) =>* "SET 7,A" .
+*** obligation 105: search
+search [1,1] in GBC-PROOF : goal(smSpecLength(smSpecAt(parseHex("cb 11"), 0)) == 2) =>* proved .
+*** obligation 105: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecLength(smSpecAt(parseHex("cb 11"), 0)) =>* 2 .
+*** obligation 106: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecAt(parseHex("cb 11"), 0)) == smFall) =>* proved .
+*** obligation 106: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecAt(parseHex("cb 11"), 0)) =>* smFall .
+*** obligation 107: search
+search [1,1] in GBC-PROOF : goal(smSpecName(smSpecAt(parseHex("cb"), 0)) == "CB<missing>") =>* proved .
+*** obligation 107: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecName(smSpecAt(parseHex("cb"), 0)) =>* "CB<missing>" .
+*** obligation 108: search
+search [1,1] in GBC-PROOF : goal(smSpecFlow(smSpecAt(parseHex("cb"), 0)) == smIllegal) =>* proved .
+*** obligation 108: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecFlow(smSpecAt(parseHex("cb"), 0)) =>* smIllegal .
+*** obligation 109: search
+search [1,1] in GBC-PROOF : goal(smInstrFile(sm83DecodeOne(parseHex("00 3e 42"), 1, 16384, 7)) == 1) =>* proved .
+*** obligation 109: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrFile(sm83DecodeOne(parseHex("00 3e 42"), 1, 16384, 7)) =>* 1 .
+*** obligation 110: search
+search [1,1] in GBC-PROOF : goal(smInstrCpu(sm83DecodeOne(parseHex("00 3e 42"), 1, 16384, 7)) == 16384) =>* proved .
+*** obligation 110: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrCpu(sm83DecodeOne(parseHex("00 3e 42"), 1, 16384, 7)) =>* 16384 .
+*** obligation 111: search
+search [1,1] in GBC-PROOF : goal(smInstrBank(sm83DecodeOne(parseHex("00 3e 42"), 1, 16384, 7)) == 7) =>* proved .
+*** obligation 111: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrBank(sm83DecodeOne(parseHex("00 3e 42"), 1, 16384, 7)) =>* 7 .
+*** obligation 112: search
+search [1,1] in GBC-PROOF : goal(smInstrLength(sm83DecodeOne(parseHex("3e 42"), 0, 256, 2)) == 2) =>* proved .
+*** obligation 112: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrLength(sm83DecodeOne(parseHex("3e 42"), 0, 256, 2)) =>* 2 .
+*** obligation 113: search
+search [1,1] in GBC-PROOF : goal(dump(smInstrBytes(sm83DecodeOne(parseHex("3e 42"), 0, 256, 2))) == "3e 42") =>* proved .
+*** obligation 113: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(smInstrBytes(sm83DecodeOne(parseHex("3e 42"), 0, 256, 2))) =>* "3e 42" .
+*** obligation 114: search
+search [1,1] in GBC-PROOF : goal(smInstrSpec(sm83DecodeOne(parseHex("3e 42"), 0, 256, 2)) == smSpec("LD A,d8", 2, smFall, smD8, 0)) =>* proved .
+*** obligation 114: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrSpec(sm83DecodeOne(parseHex("3e 42"), 0, 256, 2)) =>* smSpec("LD A,d8", 2, smFall, smD8, 0) .
+*** obligation 115: search
+search [1,1] in GBC-PROOF : goal(smRelTarget(2, 256, 2) == 260) =>* proved .
+*** obligation 115: narrowing
+vu-narrow [1,1] in GBC-PROOF : smRelTarget(2, 256, 2) =>* 260 .
+*** obligation 116: search
+search [1,1] in GBC-PROOF : goal(smRelTarget(254, 256, 2) == 256) =>* proved .
+*** obligation 116: narrowing
+vu-narrow [1,1] in GBC-PROOF : smRelTarget(254, 256, 2) =>* 256 .
+*** obligation 117: search
+search [1,1] in GBC-PROOF : goal(smInstrText(sm83DecodeOne(parseHex("18 fe"), 0, 256, 0)) == "0x00000000\t0x0100\tbank=0\tJR r8 {-2 -> 0x0100}") =>* proved .
+*** obligation 117: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrText(sm83DecodeOne(parseHex("18 fe"), 0, 256, 0)) =>* "0x00000000\t0x0100\tbank=0\tJR r8 {-2 -> 0x0100}" .
+*** obligation 118: search
+search [1,1] in GBC-PROOF : goal(smInstrText(sm83DecodeOne(zeros(4) ∙ parseHex("c3 34 12"), 4, 4096, 3)) == "0x00000004\t0x1000\tbank=3\tJP a16 {0x1234}") =>* proved .
+*** obligation 118: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrText(sm83DecodeOne(zeros(4) ∙ parseHex("c3 34 12"), 4, 4096, 3)) =>* "0x00000004\t0x1000\tbank=3\tJP a16 {0x1234}" .
+*** obligation 119: search
+search [1,1] in GBC-PROOF : goal(sm83CodeTsv(sm83DisasmRange(zeros(16) ∙ parseHex("3e 42 18 fe cb 11"), 16, 256, 2, 6)) == "0x00000010\t0x0100\t2\t3e 42\tLD A,d8 {0x42}\n"
+  + "0x00000012\t0x0102\t2\t18 fe\tJR r8 {-2 -> 0x0102}\n"
+  + "0x00000014\t0x0104\t2\tcb 11\tRL C\n") =>* proved .
+*** obligation 119: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83CodeTsv(sm83DisasmRange(zeros(16) ∙ parseHex("3e 42 18 fe cb 11"), 16, 256, 2, 6)) =>* "0x00000010\t0x0100\t2\t3e 42\tLD A,d8 {0x42}\n"
+  + "0x00000012\t0x0102\t2\t18 fe\tJR r8 {-2 -> 0x0102}\n"
+  + "0x00000014\t0x0104\t2\tcb 11\tRL C\n" .
+*** obligation 120: search
+search [1,1] in GBC-PROOF : goal(sm83CodeTsv(sm83Disasm(parseHex("3e 42 00"), 0, 65535, 0, 2)) == "0x00000000\t0xffff\t0\t3e 42\tLD A,d8 {0x42}\n"
+  + "0x00000002\t0x0001\t0\t00\tNOP\n") =>* proved .
+*** obligation 120: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83CodeTsv(sm83Disasm(parseHex("3e 42 00"), 0, 65535, 0, 2)) =>* "0x00000000\t0xffff\t0\t3e 42\tLD A,d8 {0x42}\n"
+  + "0x00000002\t0x0001\t0\t00\tNOP\n" .
+*** obligation 121: search
+search [1,1] in GBC-PROOF : goal(smInstrLength(sm83DecodeOne(parseHex("10"), 0, 0, 0)) == 1) =>* proved .
+*** obligation 121: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrLength(sm83DecodeOne(parseHex("10"), 0, 0, 0)) =>* 1 .
+*** obligation 122: search
+search [1,1] in GBC-PROOF : goal(smSpecLength(smInstrSpec(sm83DecodeOne(parseHex("10"), 0, 0, 0))) == 2) =>* proved .
+*** obligation 122: narrowing
+vu-narrow [1,1] in GBC-PROOF : smSpecLength(smInstrSpec(sm83DecodeOne(parseHex("10"), 0, 0, 0))) =>* 2 .
+*** obligation 123: search
+search [1,1] in GBC-PROOF : goal(sm83CodeTsv(sm83DisasmRange(parseHex("10"), 0, 0, 0, 1)) == "0x00000000\t0x0000\t0\t10\tSTOP {0x00}\n") =>* proved .
+*** obligation 123: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83CodeTsv(sm83DisasmRange(parseHex("10"), 0, 0, 0, 1)) =>* "0x00000000\t0x0000\t0\t10\tSTOP {0x00}\n" .
+*** obligation 124: search
+search [1,1] in GBC-PROOF : goal(sm83CpuToFile(cfgRom, 16384, 1) == smAddrOk(16384)) =>* proved .
+*** obligation 124: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83CpuToFile(cfgRom, 16384, 1) =>* smAddrOk(16384) .
+*** obligation 125: search
+search [1,1] in GBC-PROOF : goal(sm83CpuToFile(cfgRom, 16384, 2) == smAddrOk(32768)) =>* proved .
+*** obligation 125: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83CpuToFile(cfgRom, 16384, 2) =>* smAddrOk(32768) .
+*** obligation 126: search
+search [1,1] in GBC-PROOF : goal(sm83CpuToFile(cfgRom, 32768, 1) == smAddrBad) =>* proved .
+*** obligation 126: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83CpuToFile(cfgRom, 32768, 1) =>* smAddrBad .
+*** obligation 127: search
+search [1,1] in GBC-PROOF : goal(sm83AddrValue(sm83CpuToFile(cfgRom, 16384, 1)) == 16384) =>* proved .
+*** obligation 127: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83AddrValue(sm83CpuToFile(cfgRom, 16384, 1)) =>* 16384 .
+*** obligation 128: search
+search [1,1] in GBC-PROOF : goal(sm83MbcBank(initMBC) == 1) =>* proved .
+*** obligation 128: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83MbcBank(initMBC) =>* 1 .
+*** obligation 129: search
+search [1,1] in GBC-PROOF : goal(sm83MbcBank(mbcSetRomBank(initMBC, 0)) == 1) =>* proved .
+*** obligation 129: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83MbcBank(mbcSetRomBank(initMBC, 0)) =>* 1 .
+*** obligation 130: search
+search [1,1] in GBC-PROOF : goal(sm83MbcBank(mbcSetRomBank(initMBC, 2)) == 2) =>* proved .
+*** obligation 130: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83MbcBank(mbcSetRomBank(initMBC, 2)) =>* 2 .
+*** obligation 131: search
+search [1,1] in GBC-PROOF : goal(sm83MbcCpuToFile(cfgRom, 16384, mbcSetRomBank(initMBC, 2)) == smAddrOk(32768)) =>* proved .
+*** obligation 131: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83MbcCpuToFile(cfgRom, 16384, mbcSetRomBank(initMBC, 2)) =>* smAddrOk(32768) .
+*** obligation 132: search
+search [1,1] in GBC-PROOF : goal(smInstrBank(sm83MbcDecodeOne(cfgRom, 16384, 16384,
+  mbcSetRomBank(initMBC, 2))) == 2) =>* proved .
+*** obligation 132: narrowing
+vu-narrow [1,1] in GBC-PROOF : smInstrBank(sm83MbcDecodeOne(cfgRom, 16384, 16384,
+  mbcSetRomBank(initMBC, 2))) =>* 2 .
+*** obligation 133: search
+search [1,1] in GBC-PROOF : goal(smMbcEntryState(smMbcEntry(16384, 16384, initMBC)) == initMBC) =>* proved .
+*** obligation 133: narrowing
+vu-narrow [1,1] in GBC-PROOF : smMbcEntryState(smMbcEntry(16384, 16384, initMBC)) =>* initMBC .
+*** obligation 134: search
+search [1,1] in GBC-PROOF : goal(smEdgeTsv(sm83InstrEdges(cfgRom, sm83DecodeOne(cfgRom, 16384, 16384, 1))) == "0x00004000\t0x00004006\t0x4006\t1\tbranch-conditional\n"
+  + "0x00004000\t0x00004002\t0x4002\t1\tfallthrough\n") =>* proved .
+*** obligation 134: narrowing
+vu-narrow [1,1] in GBC-PROOF : smEdgeTsv(sm83InstrEdges(cfgRom, sm83DecodeOne(cfgRom, 16384, 16384, 1))) =>* "0x00004000\t0x00004006\t0x4006\t1\tbranch-conditional\n"
+  + "0x00004000\t0x00004002\t0x4002\t1\tfallthrough\n" .
+*** obligation 135: search
+search [1,1] in GBC-PROOF : goal(sm83XrefsTo(sm83InstrEdges(cfgRom, sm83DecodeOne(cfgRom, 16384, 16384, 1)), 16390) == smEdge(16384, 16390, 16390, 1, "branch-conditional")) =>* proved .
+*** obligation 135: narrowing
+vu-narrow [1,1] in GBC-PROOF : sm83XrefsTo(sm83InstrEdges(cfgRom, sm83DecodeOne(cfgRom, 16384, 16384, 1)), 16390) =>* smEdge(16384, 16390, 16390, 1, "branch-conditional") .
+*** obligation 136: search
+search [1,1] in GBC-PROOF : goal(smAnalysisCode(sm83Analyze(cfgRom, 16384, 16384, 1, 5)) == smInstr(16384, 16384, 1, parseHex("20 04"), smSpec("JR NZ,r8", 2, smCondBranch, smR8, 0)) smcat
+  smInstr(16390, 16390, 1, p(201), smSpec("RET", 1, smReturn, smNone, 0)) smcat
+  smInstr(16386, 16386, 1, parseHex("cd 00 40"), smSpec("CALL a16", 3, smCall, smA16, 0)) smcat
+  smInstr(16389, 16389, 1, p(118), smSpec("HALT", 1, smStop, smNone, 0))) =>* proved .
+*** obligation 136: narrowing
+vu-narrow [1,1] in GBC-PROOF : smAnalysisCode(sm83Analyze(cfgRom, 16384, 16384, 1, 5)) =>* smInstr(16384, 16384, 1, parseHex("20 04"), smSpec("JR NZ,r8", 2, smCondBranch, smR8, 0)) smcat
+  smInstr(16390, 16390, 1, p(201), smSpec("RET", 1, smReturn, smNone, 0)) smcat
+  smInstr(16386, 16386, 1, parseHex("cd 00 40"), smSpec("CALL a16", 3, smCall, smA16, 0)) smcat
+  smInstr(16389, 16389, 1, p(118), smSpec("HALT", 1, smStop, smNone, 0)) .
+*** obligation 137: search
+search [1,1] in GBC-PROOF : goal(tSize(demoTable) == 7) =>* proved .
+*** obligation 137: narrowing
+vu-narrow [1,1] in GBC-PROOF : tSize(demoTable) =>* 7 .
+*** obligation 138: search
+search [1,1] in GBC-PROOF : goal(tFind(demoTable, 65) == "A") =>* proved .
+*** obligation 138: narrowing
+vu-narrow [1,1] in GBC-PROOF : tFind(demoTable, 65) =>* "A" .
+*** obligation 139: search
+search [1,1] in GBC-PROOF : goal(tFind(demoTable, 80) == "") =>* proved .
+*** obligation 139: narrowing
+vu-narrow [1,1] in GBC-PROOF : tFind(demoTable, 80) =>* "" .
+*** obligation 140: search
+search [1,1] in GBC-PROOF : goal(hasEntry(demoTable, 66) == true) =>* proved .
+*** obligation 140: narrowing
+vu-narrow [1,1] in GBC-PROOF : hasEntry(demoTable, 66) =>* true .
+*** obligation 141: search
+search [1,1] in GBC-PROOF : goal(hasEntry(demoTable, 67) == false) =>* proved .
+*** obligation 141: narrowing
+vu-narrow [1,1] in GBC-PROOF : hasEntry(demoTable, 67) =>* false .
+*** obligation 142: search
+search [1,1] in GBC-PROOF : goal(decode(parseHex("41 42 43 00"), demoTable) == "AB<43><END>") =>* proved .
+*** obligation 142: narrowing
+vu-narrow [1,1] in GBC-PROOF : decode(parseHex("41 42 43 00"), demoTable) =>* "AB<43><END>" .
+*** obligation 143: search
+search [1,1] in GBC-PROOF : goal(decodeRaw(parseHex("41 43"), demoTable) == "AC") =>* proved .
+*** obligation 143: narrowing
+vu-narrow [1,1] in GBC-PROOF : decodeRaw(parseHex("41 43"), demoTable) =>* "AC" .
+*** obligation 144: search
+search [1,1] in GBC-PROOF : goal(decodeUntil(parseHex("41 42 00 41"), demoTable, (0)) == "AB") =>* proved .
+*** obligation 144: narrowing
+vu-narrow [1,1] in GBC-PROOF : decodeUntil(parseHex("41 42 00 41"), demoTable, (0)) =>* "AB" .
+*** obligation 145: search
+search [1,1] in GBC-PROOF : goal(decodeN(parseHex("41 42 00 41"), 3, demoTable) == "AB<END>") =>* proved .
+*** obligation 145: narrowing
+vu-narrow [1,1] in GBC-PROOF : decodeN(parseHex("41 42 00 41"), 3, demoTable) =>* "AB<END>" .
+*** obligation 146: search
+search [1,1] in GBC-PROOF : goal(decode(gb("Hi"), asciiTable) == "Hi") =>* proved .
+*** obligation 146: narrowing
+vu-narrow [1,1] in GBC-PROOF : decode(gb("Hi"), asciiTable) =>* "Hi" .
+*** obligation 147: search
+search [1,1] in GBC-PROOF : goal(dump(encode("Hi", asciiTable)) == "48 69") =>* proved .
+*** obligation 147: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(encode("Hi", asciiTable)) =>* "48 69" .
+*** obligation 148: search
+search [1,1] in GBC-PROOF : goal(tSize(asciiTable) == 95) =>* proved .
+*** obligation 148: narrowing
+vu-narrow [1,1] in GBC-PROOF : tSize(asciiTable) =>* 95 .
+*** obligation 149: search
+search [1,1] in GBC-PROOF : goal(encode("ab", demoTable) == parseHex("61 62")) =>* proved .
+*** obligation 149: narrowing
+vu-narrow [1,1] in GBC-PROOF : encode("ab", demoTable) =>* parseHex("61 62") .
+*** obligation 150: search
+search [1,1] in GBC-PROOF : goal(encode("aB", demoTable) == parseHex("61 42")) =>* proved .
+*** obligation 150: narrowing
+vu-narrow [1,1] in GBC-PROOF : encode("aB", demoTable) =>* parseHex("61 42") .
+*** obligation 151: search
+search [1,1] in GBC-PROOF : goal(encode("z", demoTable) == parseHex("3f")) =>* proved .
+*** obligation 151: narrowing
+vu-narrow [1,1] in GBC-PROOF : encode("z", demoTable) =>* parseHex("3f") .
+*** obligation 152: search
+search [1,1] in GBC-PROOF : goal(decode(encode("ABba", demoTable), demoTable) == "ABba") =>* proved .
+*** obligation 152: narrowing
+vu-narrow [1,1] in GBC-PROOF : decode(encode("ABba", demoTable), demoTable) =>* "ABba" .
+*** obligation 153: search
+search [1,1] in GBC-PROOF : goal(unescape("a\\nb") == "a" + char(10) + "b") =>* proved .
+*** obligation 153: narrowing
+vu-narrow [1,1] in GBC-PROOF : unescape("a\\nb") =>* "a" + char(10) + "b" .
+*** obligation 154: search
+search [1,1] in GBC-PROOF : goal(unescape("\\x41\\x42") == "AB") =>* proved .
+*** obligation 154: narrowing
+vu-narrow [1,1] in GBC-PROOF : unescape("\\x41\\x42") =>* "AB" .
+*** obligation 155: search
+search [1,1] in GBC-PROOF : goal(tFind(demoTable, 128) == "A") =>* proved .
+*** obligation 155: narrowing
+vu-narrow [1,1] in GBC-PROOF : tFind(demoTable, 128) =>* "A" .
+*** obligation 156: search
+search [1,1] in GBC-PROOF : goal(tFind(demoTable, 79) == "<NL>") =>* proved .
+*** obligation 156: narrowing
+vu-narrow [1,1] in GBC-PROOF : tFind(demoTable, 79) =>* "<NL>" .
+*** obligation 157: search
+search [1,1] in GBC-PROOF : goal(tHas(parseTbl("00="), 0) == true) =>* proved .
+*** obligation 157: narrowing
+vu-narrow [1,1] in GBC-PROOF : tHas(parseTbl("00="), 0) =>* true .
+*** obligation 158: search
+search [1,1] in GBC-PROOF : goal(tFind(parseTbl("00="), 0) == "") =>* proved .
+*** obligation 158: narrowing
+vu-narrow [1,1] in GBC-PROOF : tFind(parseTbl("00="), 0) =>* "" .
+*** obligation 159: search
+search [1,1] in GBC-PROOF : goal(tSize(parseTbl("ZZ=bad\n41=A")) == 1) =>* proved .
+*** obligation 159: narrowing
+vu-narrow [1,1] in GBC-PROOF : tSize(parseTbl("ZZ=bad\n41=A")) =>* 1 .
+*** obligation 160: search
+search [1,1] in GBC-PROOF : goal(unescape("\\x") == "\\x") =>* proved .
+*** obligation 160: narrowing
+vu-narrow [1,1] in GBC-PROOF : unescape("\\x") =>* "\\x" .
+*** obligation 161: search
+search [1,1] in GBC-PROOF : goal(derefPtr(textRom, 16, 1) == 16640) =>* proved .
+*** obligation 161: narrowing
+vu-narrow [1,1] in GBC-PROOF : derefPtr(textRom, 16, 1) =>* 16640 .
+*** obligation 162: search
+search [1,1] in GBC-PROOF : goal(hex4(wordLE16(textRom, 16)) == "4100") =>* proved .
+*** obligation 162: narrowing
+vu-narrow [1,1] in GBC-PROOF : hex4(wordLE16(textRom, 16)) =>* "4100" .
+*** obligation 163: search
+search [1,1] in GBC-PROOF : goal(readPtrString(textRom, 16, 1, asciiTable, (0)) == "HI") =>* proved .
+*** obligation 163: narrowing
+vu-narrow [1,1] in GBC-PROOF : readPtrString(textRom, 16, 1, asciiTable, (0)) =>* "HI" .
+*** obligation 164: search
+search [1,1] in GBC-PROOF : goal(bankUsed(textRom, 1) == 259) =>* proved .
+*** obligation 164: narrowing
+vu-narrow [1,1] in GBC-PROOF : bankUsed(textRom, 1) =>* 259 .
+*** obligation 165: search
+search [1,1] in GBC-PROOF : goal(freeStart(textRom, 1) == 16643) =>* proved .
+*** obligation 165: narrowing
+vu-narrow [1,1] in GBC-PROOF : freeStart(textRom, 1) =>* 16643 .
+*** obligation 166: search
+search [1,1] in GBC-PROOF : goal(freeSpace(textRom, 1) == sd(16384, 259)) =>* proved .
+*** obligation 166: narrowing
+vu-narrow [1,1] in GBC-PROOF : freeSpace(textRom, 1) =>* sd(16384, 259) .
+*** obligation 167: search
+search [1,1] in GBC-PROOF : goal(freeSpace(textRom, 2) == 16383) =>* proved .
+*** obligation 167: narrowing
+vu-narrow [1,1] in GBC-PROOF : freeSpace(textRom, 2) =>* 16383 .
+*** obligation 168: search
+search [1,1] in GBC-PROOF : goal(findFreeBank(textRom, 100) == 1) =>* proved .
+*** obligation 168: narrowing
+vu-narrow [1,1] in GBC-PROOF : findFreeBank(textRom, 100) =>* 1 .
+*** obligation 169: search
+search [1,1] in GBC-PROOF : goal(findFreeBank(textRom, 16384) == -1) =>* proved .
+*** obligation 169: narrowing
+vu-narrow [1,1] in GBC-PROOF : findFreeBank(textRom, 16384) =>* -1 .
+*** obligation 170: search
+search [1,1] in GBC-PROOF : goal(readPtrString(insRom, 16, 1, asciiTable, (0)) == "HELLO") =>* proved .
+*** obligation 170: narrowing
+vu-narrow [1,1] in GBC-PROOF : readPtrString(insRom, 16, 1, asciiTable, (0)) =>* "HELLO" .
+*** obligation 171: search
+search [1,1] in GBC-PROOF : goal(hex4(wordLE16(insRom, 16)) == hex4(ptrValueFor(1, 16643))) =>* proved .
+*** obligation 171: narrowing
+vu-narrow [1,1] in GBC-PROOF : hex4(wordLE16(insRom, 16)) =>* hex4(ptrValueFor(1, 16643)) .
+*** obligation 172: search
+search [1,1] in GBC-PROOF : goal(freeSpace(insRom, 1) == sd(16384, 265)) =>* proved .
+*** obligation 172: narrowing
+vu-narrow [1,1] in GBC-PROOF : freeSpace(insRom, 1) =>* sd(16384, 265) .
+*** obligation 173: search
+search [1,1] in GBC-PROOF : goal(slice(insRom, 16640, 3) == parseHex("48 49 00")) =>* proved .
+*** obligation 173: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(insRom, 16640, 3) =>* parseHex("48 49 00") .
+*** obligation 174: search
+search [1,1] in GBC-PROOF : goal(scriptFits(textRom, scriptGood) == true) =>* proved .
+*** obligation 174: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptFits(textRom, scriptGood) =>* true .
+*** obligation 175: search
+search [1,1] in GBC-PROOF : goal(scriptStats(textRom, scriptGood) == 2) =>* proved .
+*** obligation 175: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptStats(textRom, scriptGood) =>* 2 .
+*** obligation 176: search
+search [1,1] in GBC-PROOF : goal(readPtrString(applyScript(textRom, scriptGood), 16, 1, asciiTable, (0)) == "XYZ") =>* proved .
+*** obligation 176: narrowing
+vu-narrow [1,1] in GBC-PROOF : readPtrString(applyScript(textRom, scriptGood), 16, 1, asciiTable, (0)) =>* "XYZ" .
+*** obligation 177: search
+search [1,1] in GBC-PROOF : goal(hex4(wordLE16(applyScript(textRom, scriptGood), 16)) == "413c") =>* proved .
+*** obligation 177: narrowing
+vu-narrow [1,1] in GBC-PROOF : hex4(wordLE16(applyScript(textRom, scriptGood), 16)) =>* "413c" .
+*** obligation 178: search
+search [1,1] in GBC-PROOF : goal(freeSpace(applyScript(textRom, scriptGood), 1) == 16064) =>* proved .
+*** obligation 178: narrowing
+vu-narrow [1,1] in GBC-PROOF : freeSpace(applyScript(textRom, scriptGood), 1) =>* 16064 .
+*** obligation 179: search
+search [1,1] in GBC-PROOF : goal(applyScript(textRom, pnil) == textRom) =>* proved .
+*** obligation 179: narrowing
+vu-narrow [1,1] in GBC-PROOF : applyScript(textRom, pnil) =>* textRom .
+*** obligation 180: search
+search [1,1] in GBC-PROOF : goal(scriptFits(textRom, scriptMixed) == false) =>* proved .
+*** obligation 180: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptFits(textRom, scriptMixed) =>* false .
+*** obligation 181: search
+search [1,1] in GBC-PROOF : goal(scriptStats(textRom, scriptMixed) == 2) =>* proved .
+*** obligation 181: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptStats(textRom, scriptMixed) =>* 2 .
+*** obligation 182: search
+search [1,1] in GBC-PROOF : goal(slice(applyScript(textRom, scriptMixed), 16, 2) == parseHex("00 42")) =>* proved .
+*** obligation 182: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(applyScript(textRom, scriptMixed), 16, 2) =>* parseHex("00 42") .
+*** obligation 183: search
+search [1,1] in GBC-PROOF : goal(slice(applyScript(textRom, scriptMixed), 100, 2) == parseHex("00 00")) =>* proved .
+*** obligation 183: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(applyScript(textRom, scriptMixed), 100, 2) =>* parseHex("00 00") .
+*** obligation 184: search
+search [1,1] in GBC-PROOF : goal(slice(applyScript(textRom, scriptMixed), 102, 2) == parseHex("be ef")) =>* proved .
+*** obligation 184: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(applyScript(textRom, scriptMixed), 102, 2) =>* parseHex("be ef") .
+*** obligation 185: search
+search [1,1] in GBC-PROOF : goal(dDecode(parseHex("41 42"), dtableFrom(demoTable)) == "AB") =>* proved .
+*** obligation 185: narrowing
+vu-narrow [1,1] in GBC-PROOF : dDecode(parseHex("41 42"), dtableFrom(demoTable)) =>* "AB" .
+*** obligation 186: search
+search [1,1] in GBC-PROOF : goal(dDecode(take(dumpRom, 5), dumpTokens) == "ATH<WAIT>[7f]") =>* proved .
+*** obligation 186: narrowing
+vu-narrow [1,1] in GBC-PROOF : dDecode(take(dumpRom, 5), dumpTokens) =>* "ATH<WAIT>[7f]" .
+*** obligation 187: search
+search [1,1] in GBC-PROOF : goal(dReadText(dumpRom, dumpTokens, dumpFormat) == "ATH<WAIT>[7f]") =>* proved .
+*** obligation 187: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadText(dumpRom, dumpTokens, dumpFormat) =>* "ATH<WAIT>[7f]" .
+*** obligation 188: search
+search [1,1] in GBC-PROOF : goal(dReadLength(dumpRom, dumpFormat) == 6) =>* proved .
+*** obligation 188: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadLength(dumpRom, dumpFormat) =>* 6 .
+*** obligation 189: search
+search [1,1] in GBC-PROOF : goal(dReadLength(parseHex("41 42 00"),
+                  dTerminated(dterm(p(0), dtermNil), 2)) == 2) =>* proved .
+*** obligation 189: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadLength(parseHex("41 42 00"),
+                  dTerminated(dterm(p(0), dtermNil), 2)) =>* 2 .
+*** obligation 190: search
+search [1,1] in GBC-PROOF : goal(dReadLength(parseHex("41 42 00"),
+                  dTerminated(dterm(p(0), dtermNil), 3)) == 3) =>* proved .
+*** obligation 190: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadLength(parseHex("41 42 00"),
+                  dTerminated(dterm(p(0), dtermNil), 3)) =>* 3 .
+*** obligation 191: search
+search [1,1] in GBC-PROOF : goal(dReadLength(parseHex("41 fe ff 42"), dTerminated(dumpTerms, 2)) == 2) =>* proved .
+*** obligation 191: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadLength(parseHex("41 fe ff 42"), dTerminated(dumpTerms, 2)) =>* 2 .
+*** obligation 192: search
+search [1,1] in GBC-PROOF : goal(dReadLength(parseHex("41 fe ff 42"), dTerminated(dumpTerms, 64)) == 3) =>* proved .
+*** obligation 192: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadLength(parseHex("41 fe ff 42"), dTerminated(dumpTerms, 64)) =>* 3 .
+*** obligation 193: search
+search [1,1] in GBC-PROOF : goal(dReadText(dumpFixedRom, dtableFrom(demoTable), dFixed(3)) == "AB<END>") =>* proved .
+*** obligation 193: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadText(dumpFixedRom, dtableFrom(demoTable), dFixed(3)) =>* "AB<END>" .
+*** obligation 194: search
+search [1,1] in GBC-PROOF : goal(dReadLength(dumpFixedRom, dFixed(99)) == 4) =>* proved .
+*** obligation 194: narrowing
+vu-narrow [1,1] in GBC-PROOF : dReadLength(dumpFixedRom, dFixed(99)) =>* 4 .
+*** obligation 195: search
+search [1,1] in GBC-PROOF : goal(dFormatValid(dumpFormat) == true) =>* proved .
+*** obligation 195: narrowing
+vu-narrow [1,1] in GBC-PROOF : dFormatValid(dumpFormat) =>* true .
+*** obligation 196: search
+search [1,1] in GBC-PROOF : goal(dFormatValid(dFixed(0)) == false) =>* proved .
+*** obligation 196: narrowing
+vu-narrow [1,1] in GBC-PROOF : dFormatValid(dFixed(0)) =>* false .
+*** obligation 197: search
+search [1,1] in GBC-PROOF : goal(dDecode(parseHex("41 80 01 5a"), dumpTokens) == "ATHDTE") =>* proved .
+*** obligation 197: narrowing
+vu-narrow [1,1] in GBC-PROOF : dDecode(parseHex("41 80 01 5a"), dumpTokens) =>* "ATHDTE" .
+*** obligation 198: search
+search [1,1] in GBC-PROOF : goal(tsvEscape("A" + char(9) + "B" + char(10) + "C" + char(92)) == "A" + char(92) + "tB" + char(92) + "nC" + char(92) + char(92)) =>* proved .
+*** obligation 198: narrowing
+vu-narrow [1,1] in GBC-PROOF : tsvEscape("A" + char(9) + "B" + char(10) + "C" + char(92)) =>* "A" + char(92) + "tB" + char(92) + "nC" + char(92) + char(92) .
+*** obligation 199: search
+search [1,1] in GBC-PROOF : goal(drowTsv(drow(16640, 6, "ATH<WAIT>[7f]", "translated"), true) == "0x00004100" + char(9) + "6" + char(9) + "ATH<WAIT>[7f]" +
+        char(9) + "translated" + char(10)) =>* proved .
+*** obligation 199: narrowing
+vu-narrow [1,1] in GBC-PROOF : drowTsv(drow(16640, 6, "ATH<WAIT>[7f]", "translated"), true) =>* "0x00004100" + char(9) + "6" + char(9) + "ATH<WAIT>[7f]" +
+        char(9) + "translated" + char(10) .
+*** obligation 200: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(textRom, 16, dptrBankLE(1, 2)) == dptrOk(16640)) =>* proved .
+*** obligation 200: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(textRom, 16, dptrBankLE(1, 2)) =>* dptrOk(16640) .
+*** obligation 201: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(textRom, 16, dptrBankBE(1, 2)) == dptrBad) =>* proved .
+*** obligation 201: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(textRom, 16, dptrBankBE(1, 2)) =>* dptrBad .
+*** obligation 202: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(absLeRom, 0, dptrAbsLE(2)) == dptrOk(20)) =>* proved .
+*** obligation 202: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(absLeRom, 0, dptrAbsLE(2)) =>* dptrOk(20) .
+*** obligation 203: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(absBeRom, 0, dptrAbsBE(2)) == dptrOk(20)) =>* proved .
+*** obligation 203: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(absBeRom, 0, dptrAbsBE(2)) =>* dptrOk(20) .
+*** obligation 204: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(absLeRom, 0, dptrBaseLE(4, 2)) == dptrOk(24)) =>* proved .
+*** obligation 204: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(absLeRom, 0, dptrBaseLE(4, 2)) =>* dptrOk(24) .
+*** obligation 205: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(wideLeRom, 0, dptrAbsLE(3)) == dptrOk(20)) =>* proved .
+*** obligation 205: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(wideLeRom, 0, dptrAbsLE(3)) =>* dptrOk(20) .
+*** obligation 206: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(wideBeRom, 0, dptrAbsBE(3)) == dptrOk(20)) =>* proved .
+*** obligation 206: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(wideBeRom, 0, dptrAbsBE(3)) =>* dptrOk(20) .
+*** obligation 207: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(splitRom, 16, dptrSplitLE(0, 1)) == dptrOk(16640)) =>* proved .
+*** obligation 207: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(splitRom, 16, dptrSplitLE(0, 1)) =>* dptrOk(16640) .
+*** obligation 208: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(splitAddressFirstRom, 16, dptrSplitLE(2, 0)) == dptrOk(16640)) =>* proved .
+*** obligation 208: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(splitAddressFirstRom, 16, dptrSplitLE(2, 0)) =>* dptrOk(16640) .
+*** obligation 209: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(splitBeRom, 16, dptrSplitBE(0, 1)) == dptrOk(16640)) =>* proved .
+*** obligation 209: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(splitBeRom, 16, dptrSplitBE(0, 1)) =>* dptrOk(16640) .
+*** obligation 210: search
+search [1,1] in GBC-PROOF : goal(dPtrResolve(replace(textRom, 16, 2, parseHex("00 20")),
+                  16, dptrBankLE(1, 2)) == dptrBad) =>* proved .
+*** obligation 210: narrowing
+vu-narrow [1,1] in GBC-PROOF : dPtrResolve(replace(textRom, 16, 2, parseHex("00 20")),
+                  16, dptrBankLE(1, 2)) =>* dptrBad .
+*** obligation 211: search
+search [1,1] in GBC-PROOF : goal(dumpPointers(textRom, 16, 1, dptrBankLE(1, 2), dtableFrom(asciiTable),
+                    dTerminated(dterm(p(0), dtermNil), 255),
+                    dtrans(16640, "translated", dtransNil), true) == "address" + char(9) + "length" + char(9) + "text" + char(9) +
+        "translation" + char(10) + "0x00004100" + char(9) + "3" +
+        char(9) + "HI" + char(9) + "translated" + char(10)) =>* proved .
+*** obligation 211: narrowing
+vu-narrow [1,1] in GBC-PROOF : dumpPointers(textRom, 16, 1, dptrBankLE(1, 2), dtableFrom(asciiTable),
+                    dTerminated(dterm(p(0), dtermNil), 255),
+                    dtrans(16640, "translated", dtransNil), true) =>* "address" + char(9) + "length" + char(9) + "text" + char(9) +
+        "translation" + char(10) + "0x00004100" + char(9) + "3" +
+        char(9) + "HI" + char(9) + "translated" + char(10) .
+*** obligation 212: search
+search [1,1] in GBC-PROOF : goal(dumpProfileRegion(textRom, 16640, 16643,
+                         dprofile("demo", dtableFrom(asciiTable),
+                                  dTerminated(dterm(p(0), dtermNil), 255),
+                                  dtransNil), false) == "address" + char(9) + "length" + char(9) + "text" + char(10) +
+        "0x00004100" + char(9) + "3" + char(9) + "HI" + char(10)) =>* proved .
+*** obligation 212: narrowing
+vu-narrow [1,1] in GBC-PROOF : dumpProfileRegion(textRom, 16640, 16643,
+                         dprofile("demo", dtableFrom(asciiTable),
+                                  dTerminated(dterm(p(0), dtermNil), 255),
+                                  dtransNil), false) =>* "address" + char(9) + "length" + char(9) + "text" + char(10) +
+        "0x00004100" + char(9) + "3" + char(9) + "HI" + char(10) .
+*** obligation 213: search
+search [1,1] in GBC-PROOF : goal(scriptFits(romA, diffRom(romA, romB)) == true) =>* proved .
+*** obligation 213: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptFits(romA, diffRom(romA, romB)) =>* true .
+*** obligation 214: search
+search [1,1] in GBC-PROOF : goal(ipsApply(romA, ipsMake(diffRom(romA, romB))) == romB) =>* proved .
+*** obligation 214: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsApply(romA, ipsMake(diffRom(romA, romB))) =>* romB .
+*** obligation 215: search
+search [1,1] in GBC-PROOF : goal(ipsApply(romB, ipsMake(diffRom(romB, romA))) == romA) =>* proved .
+*** obligation 215: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsApply(romB, ipsMake(diffRom(romB, romA))) =>* romA .
+*** obligation 216: search
+search [1,1] in GBC-PROOF : goal(ipsRecs(ipsMake(diffRom(romA, romB))) == 2) =>* proved .
+*** obligation 216: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsRecs(ipsMake(diffRom(romA, romB))) =>* 2 .
+*** obligation 217: search
+search [1,1] in GBC-PROOF : goal(take(ipsMake(diffRom(romA, romB)), 5) == gb("PATCH")) =>* proved .
+*** obligation 217: narrowing
+vu-narrow [1,1] in GBC-PROOF : take(ipsMake(diffRom(romA, romB)), 5) =>* gb("PATCH") .
+*** obligation 218: search
+search [1,1] in GBC-PROOF : goal(take(drop(ipsMake(diffRom(romA, romB)),
+                 sd(gbLen(ipsMake(diffRom(romA, romB))), 3)), 3) == gb("EOF")) =>* proved .
+*** obligation 218: narrowing
+vu-narrow [1,1] in GBC-PROOF : take(drop(ipsMake(diffRom(romA, romB)),
+                 sd(gbLen(ipsMake(diffRom(romA, romB))), 3)), 3) =>* gb("EOF") .
+*** obligation 219: search
+search [1,1] in GBC-PROOF : goal(diffRom(romA, romA) == pnil) =>* proved .
+*** obligation 219: narrowing
+vu-narrow [1,1] in GBC-PROOF : diffRom(romA, romA) =>* pnil .
+*** obligation 220: search
+search [1,1] in GBC-PROOF : goal(ipsMake(pnil) == gb("PATCH") ∙ gb("EOF")) =>* proved .
+*** obligation 220: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsMake(pnil) =>* gb("PATCH") ∙ gb("EOF") .
+*** obligation 221: search
+search [1,1] in GBC-PROOF : goal(ipsApply(romA, ipsMake(pnil)) == romA) =>* proved .
+*** obligation 221: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsApply(romA, ipsMake(pnil)) =>* romA .
+*** obligation 222: search
+search [1,1] in GBC-PROOF : goal(ipsApply(romA, gb("NOTAPATCH")) == romA) =>* proved .
+*** obligation 222: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsApply(romA, gb("NOTAPATCH")) =>* romA .
+*** obligation 223: search
+search [1,1] in GBC-PROOF : goal(ipsValidPatch(ipsMake(diffRom(romA, romB))) == true) =>* proved .
+*** obligation 223: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsValidPatch(ipsMake(diffRom(romA, romB))) =>* true .
+*** obligation 224: search
+search [1,1] in GBC-PROOF : goal(ipsValidPatch(ipsRle) == true) =>* proved .
+*** obligation 224: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsValidPatch(ipsRle) =>* true .
+*** obligation 225: search
+search [1,1] in GBC-PROOF : goal(ipsValidPatch(ipsTruncated) == false) =>* proved .
+*** obligation 225: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsValidPatch(ipsTruncated) =>* false .
+*** obligation 226: search
+search [1,1] in GBC-PROOF : goal(ipsApply(romA, ipsTruncated) == romA) =>* proved .
+*** obligation 226: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsApply(romA, ipsTruncated) =>* romA .
+*** obligation 227: search
+search [1,1] in GBC-PROOF : goal(ipsValidPatch(ipsTruncate) == true) =>* proved .
+*** obligation 227: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsValidPatch(ipsTruncate) =>* true .
+*** obligation 228: search
+search [1,1] in GBC-PROOF : goal(gbLen(ipsApply(zeros(8), ipsTruncate)) == 4) =>* proved .
+*** obligation 228: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLen(ipsApply(zeros(8), ipsTruncate)) =>* 4 .
+*** obligation 229: search
+search [1,1] in GBC-PROOF : goal(slice(ipsApply(zeros(8192), ipsRle), 4096, 4) == parseHex("ee ee ee ee")) =>* proved .
+*** obligation 229: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(ipsApply(zeros(8192), ipsRle), 4096, 4) =>* parseHex("ee ee ee ee") .
+*** obligation 230: search
+search [1,1] in GBC-PROOF : goal(slice(ipsApply(zeros(8192), ipsRle), 4100, 1) == parseHex("00")) =>* proved .
+*** obligation 230: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(ipsApply(zeros(8192), ipsRle), 4100, 1) =>* parseHex("00") .
+*** obligation 231: search
+search [1,1] in GBC-PROOF : goal(ipsRecs(ipsRle) == 1) =>* proved .
+*** obligation 231: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsRecs(ipsRle) =>* 1 .
+*** obligation 232: search
+search [1,1] in GBC-PROOF : goal(bpsIsBps(bpsDemo) == true) =>* proved .
+*** obligation 232: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsIsBps(bpsDemo) =>* true .
+*** obligation 233: search
+search [1,1] in GBC-PROOF : goal(bpsSrcSize(bpsDemo) == 256) =>* proved .
+*** obligation 233: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsSrcSize(bpsDemo) =>* 256 .
+*** obligation 234: search
+search [1,1] in GBC-PROOF : goal(bpsDstSize(bpsDemo) == 512) =>* proved .
+*** obligation 234: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsDstSize(bpsDemo) =>* 512 .
+*** obligation 235: search
+search [1,1] in GBC-PROOF : goal(bpsInfo(bpsDemo) == "BPS1 src=256 dst=512") =>* proved .
+*** obligation 235: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsInfo(bpsDemo) =>* "BPS1 src=256 dst=512" .
+*** obligation 236: search
+search [1,1] in GBC-PROOF : goal(bpsInfo(gb("XXXX")) == "not a BPS1 patch") =>* proved .
+*** obligation 236: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsInfo(gb("XXXX")) =>* "not a BPS1 patch" .
+*** obligation 237: search
+search [1,1] in GBC-PROOF : goal(gbTitle(finalRom) == "PATCHED") =>* proved .
+*** obligation 237: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbTitle(finalRom) =>* "PATCHED" .
+*** obligation 238: search
+search [1,1] in GBC-PROOF : goal(hdrChecksumOk(finalRom) == true) =>* proved .
+*** obligation 238: narrowing
+vu-narrow [1,1] in GBC-PROOF : hdrChecksumOk(finalRom) =>* true .
+*** obligation 239: search
+search [1,1] in GBC-PROOF : goal(globalChecksumOk(finalRom) == true) =>* proved .
+*** obligation 239: narrowing
+vu-narrow [1,1] in GBC-PROOF : globalChecksumOk(finalRom) =>* true .
+*** obligation 240: search
+search [1,1] in GBC-PROOF : goal(readPtrString(finalRom, 16, 1, asciiTable, (0)) == "HELLO WORLD") =>* proved .
+*** obligation 240: narrowing
+vu-narrow [1,1] in GBC-PROOF : readPtrString(finalRom, 16, 1, asciiTable, (0)) =>* "HELLO WORLD" .
+*** obligation 241: search
+search [1,1] in GBC-PROOF : goal(scriptFits(finalRom, diffRom(finalRom, goodRom)) == true) =>* proved .
+*** obligation 241: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptFits(finalRom, diffRom(finalRom, goodRom)) =>* true .
+*** obligation 242: search
+search [1,1] in GBC-PROOF : goal(ipsApply(finalRom, ipsMake(diffRom(finalRom, goodRom))) == goodRom) =>* proved .
+*** obligation 242: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsApply(finalRom, ipsMake(diffRom(finalRom, goodRom))) =>* goodRom .
+*** obligation 243: search
+search [1,1] in GBC-PROOF : goal(nrVal(decodeNum(parseHex("ff"), 1000000)) == 127) =>* proved .
+*** obligation 243: narrowing
+vu-narrow [1,1] in GBC-PROOF : nrVal(decodeNum(parseHex("ff"), 1000000)) =>* 127 .
+*** obligation 244: search
+search [1,1] in GBC-PROOF : goal(nrVal(decodeNum(parseHex("00 81"), 1000000)) == 256) =>* proved .
+*** obligation 244: narrowing
+vu-narrow [1,1] in GBC-PROOF : nrVal(decodeNum(parseHex("00 81"), 1000000)) =>* 256 .
+*** obligation 245: search
+search [1,1] in GBC-PROOF : goal(nrVal(decodeNum(parseHex("00 83"), 1000000)) == 512) =>* proved .
+*** obligation 245: narrowing
+vu-narrow [1,1] in GBC-PROOF : nrVal(decodeNum(parseHex("00 83"), 1000000)) =>* 512 .
+*** obligation 246: search
+search [1,1] in GBC-PROOF : goal(nrVal(decodeNum(parseHex("7f 80"), 1000000)) == 255) =>* proved .
+*** obligation 246: narrowing
+vu-narrow [1,1] in GBC-PROOF : nrVal(decodeNum(parseHex("7f 80"), 1000000)) =>* 255 .
+*** obligation 247: search
+search [1,1] in GBC-PROOF : goal(nrVal(decodeNum(parseHex("00 ff"), 1000000)) == 16384) =>* proved .
+*** obligation 247: narrowing
+vu-narrow [1,1] in GBC-PROOF : nrVal(decodeNum(parseHex("00 ff"), 1000000)) =>* 16384 .
+*** obligation 248: search
+search [1,1] in GBC-PROOF : goal(encodeNum(127) == parseHex("ff")) =>* proved .
+*** obligation 248: narrowing
+vu-narrow [1,1] in GBC-PROOF : encodeNum(127) =>* parseHex("ff") .
+*** obligation 249: search
+search [1,1] in GBC-PROOF : goal(encodeNum(128) == parseHex("00 80")) =>* proved .
+*** obligation 249: narrowing
+vu-narrow [1,1] in GBC-PROOF : encodeNum(128) =>* parseHex("00 80") .
+*** obligation 250: search
+search [1,1] in GBC-PROOF : goal(encodeNum(256) == parseHex("00 81")) =>* proved .
+*** obligation 250: narrowing
+vu-narrow [1,1] in GBC-PROOF : encodeNum(256) =>* parseHex("00 81") .
+*** obligation 251: search
+search [1,1] in GBC-PROOF : goal(nrVal(decodeNum(encodeNum(524288), 10000000)) == 524288) =>* proved .
+*** obligation 251: narrowing
+vu-narrow [1,1] in GBC-PROOF : nrVal(decodeNum(encodeNum(524288), 10000000)) =>* 524288 .
+*** obligation 252: search
+search [1,1] in GBC-PROOF : goal(signedDecode(2) == 1) =>* proved .
+*** obligation 252: narrowing
+vu-narrow [1,1] in GBC-PROOF : signedDecode(2) =>* 1 .
+*** obligation 253: search
+search [1,1] in GBC-PROOF : goal(signedDecode(3) == -1) =>* proved .
+*** obligation 253: narrowing
+vu-narrow [1,1] in GBC-PROOF : signedDecode(3) =>* -1 .
+*** obligation 254: search
+search [1,1] in GBC-PROOF : goal(signedDecode(6) == 3) =>* proved .
+*** obligation 254: narrowing
+vu-narrow [1,1] in GBC-PROOF : signedDecode(6) =>* 3 .
+*** obligation 255: search
+search [1,1] in GBC-PROOF : goal(signedDecode(7) == -3) =>* proved .
+*** obligation 255: narrowing
+vu-narrow [1,1] in GBC-PROOF : signedDecode(7) =>* -3 .
+*** obligation 256: search
+search [1,1] in GBC-PROOF : goal(signedEncode(-1) == 3) =>* proved .
+*** obligation 256: narrowing
+vu-narrow [1,1] in GBC-PROOF : signedEncode(-1) =>* 3 .
+*** obligation 257: search
+search [1,1] in GBC-PROOF : goal(signedEncode(3) == 6) =>* proved .
+*** obligation 257: narrowing
+vu-narrow [1,1] in GBC-PROOF : signedEncode(3) =>* 6 .
+*** obligation 258: search
+search [1,1] in GBC-PROOF : goal(signedEncode(-3) == 7) =>* proved .
+*** obligation 258: narrowing
+vu-narrow [1,1] in GBC-PROOF : signedEncode(-3) =>* 7 .
+*** obligation 259: search
+search [1,1] in GBC-PROOF : goal(bitAt(13, 0) == 1) =>* proved .
+*** obligation 259: narrowing
+vu-narrow [1,1] in GBC-PROOF : bitAt(13, 0) =>* 1 .
+*** obligation 260: search
+search [1,1] in GBC-PROOF : goal(bitAt(13, 2) == 1) =>* proved .
+*** obligation 260: narrowing
+vu-narrow [1,1] in GBC-PROOF : bitAt(13, 2) =>* 1 .
+*** obligation 261: search
+search [1,1] in GBC-PROOF : goal(bitAt(13, 1) == 0) =>* proved .
+*** obligation 261: narrowing
+vu-narrow [1,1] in GBC-PROOF : bitAt(13, 1) =>* 0 .
+*** obligation 262: search
+search [1,1] in GBC-PROOF : goal(crc32(gb("123456789")) == 3421780262) =>* proved .
+*** obligation 262: narrowing
+vu-narrow [1,1] in GBC-PROOF : crc32(gb("123456789")) =>* 3421780262 .
+*** obligation 263: search
+search [1,1] in GBC-PROOF : goal(crc32(eps) == 0) =>* proved .
+*** obligation 263: narrowing
+vu-narrow [1,1] in GBC-PROOF : crc32(eps) =>* 0 .
+*** obligation 264: search
+search [1,1] in GBC-PROOF : goal(xor8(170, 85) == 255) =>* proved .
+*** obligation 264: narrowing
+vu-narrow [1,1] in GBC-PROOF : xor8(170, 85) =>* 255 .
+*** obligation 265: search
+search [1,1] in GBC-PROOF : goal(bits(255, 3, 4) == 15) =>* proved .
+*** obligation 265: narrowing
+vu-narrow [1,1] in GBC-PROOF : bits(255, 3, 4) =>* 15 .
+*** obligation 266: search
+search [1,1] in GBC-PROOF : goal(dump(le32(305419896)) == "78 56 34 12") =>* proved .
+*** obligation 266: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(le32(305419896)) =>* "78 56 34 12" .
+*** obligation 267: search
+search [1,1] in GBC-PROOF : goal(rdLE32(le32(305419896), 0) == 305419896) =>* proved .
+*** obligation 267: narrowing
+vu-narrow [1,1] in GBC-PROOF : rdLE32(le32(305419896), 0) =>* 305419896 .
+*** obligation 268: search
+search [1,1] in GBC-PROOF : goal(rdBE32(be32(305419896), 0) == 305419896) =>* proved .
+*** obligation 268: narrowing
+vu-narrow [1,1] in GBC-PROOF : rdBE32(be32(305419896), 0) =>* 305419896 .
+*** obligation 269: search
+search [1,1] in GBC-PROOF : goal(upsIsUps(upsMake(flipsSrc, flipsDst)) == true) =>* proved .
+*** obligation 269: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsIsUps(upsMake(flipsSrc, flipsDst)) =>* true .
+*** obligation 270: search
+search [1,1] in GBC-PROOF : goal(upsSrcSize(upsMake(flipsSrc, flipsDst)) == 96) =>* proved .
+*** obligation 270: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsSrcSize(upsMake(flipsSrc, flipsDst)) =>* 96 .
+*** obligation 271: search
+search [1,1] in GBC-PROOF : goal(upsDstSize(upsMake(flipsSrc, flipsDst)) == 96) =>* proved .
+*** obligation 271: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsDstSize(upsMake(flipsSrc, flipsDst)) =>* 96 .
+*** obligation 272: search
+search [1,1] in GBC-PROOF : goal(upsPatchCrcOk(upsMake(flipsSrc, flipsDst)) == true) =>* proved .
+*** obligation 272: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsPatchCrcOk(upsMake(flipsSrc, flipsDst)) =>* true .
+*** obligation 273: search
+search [1,1] in GBC-PROOF : goal(upsPatchCrcOk(replace(upsMake(flipsSrc, flipsDst), 6, 1, p(0))) == false) =>* proved .
+*** obligation 273: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsPatchCrcOk(replace(upsMake(flipsSrc, flipsDst), 6, 1, p(0))) =>* false .
+*** obligation 274: search
+search [1,1] in GBC-PROOF : goal(upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) == flipsDst) =>* proved .
+*** obligation 274: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) =>* flipsDst .
+*** obligation 275: search
+search [1,1] in GBC-PROOF : goal(upsApply(flipsDst, upsMake(flipsSrc, flipsDst)) == flipsSrc) =>* proved .
+*** obligation 275: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsApply(flipsDst, upsMake(flipsSrc, flipsDst)) =>* flipsSrc .
+*** obligation 276: search
+search [1,1] in GBC-PROOF : goal(upsApply(flipsSrc, gb("UPS1")) == flipsSrc) =>* proved .
+*** obligation 276: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsApply(flipsSrc, gb("UPS1")) =>* flipsSrc .
+*** obligation 277: search
+search [1,1] in GBC-PROOF : goal(upsTest(flipsSrc, upsMake(flipsSrc, flipsDst)) == "OK UPS forward dst=96") =>* proved .
+*** obligation 277: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsTest(flipsSrc, upsMake(flipsSrc, flipsDst)) =>* "OK UPS forward dst=96" .
+*** obligation 278: search
+search [1,1] in GBC-PROOF : goal(upsTest(flipsDst, upsMake(flipsSrc, flipsDst)) == "OK UPS backward dst=96") =>* proved .
+*** obligation 278: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsTest(flipsDst, upsMake(flipsSrc, flipsDst)) =>* "OK UPS backward dst=96" .
+*** obligation 279: search
+search [1,1] in GBC-PROOF : goal(upsTest(gb("nope"), upsMake(flipsSrc, flipsDst)) == "UPS: source mismatch") =>* proved .
+*** obligation 279: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsTest(gb("nope"), upsMake(flipsSrc, flipsDst)) =>* "UPS: source mismatch" .
+*** obligation 280: search
+search [1,1] in GBC-PROOF : goal(upsApply(flipsSrc, upsMake(flipsSrc, flipsSrc)) == flipsSrc) =>* proved .
+*** obligation 280: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsApply(flipsSrc, upsMake(flipsSrc, flipsSrc)) =>* flipsSrc .
+*** obligation 281: search
+search [1,1] in GBC-PROOF : goal(upsTest(flipsSrc, upsMake(flipsSrc, flipsSrc)) == "OK UPS forward dst=96") =>* proved .
+*** obligation 281: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsTest(flipsSrc, upsMake(flipsSrc, flipsSrc)) =>* "OK UPS forward dst=96" .
+*** obligation 282: search
+search [1,1] in GBC-PROOF : goal(upsPatchCrcOk(upsBadTarget) == true) =>* proved .
+*** obligation 282: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsPatchCrcOk(upsBadTarget) =>* true .
+*** obligation 283: search
+search [1,1] in GBC-PROOF : goal(upsApply(flipsSrc, upsBadTarget) == flipsSrc) =>* proved .
+*** obligation 283: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsApply(flipsSrc, upsBadTarget) =>* flipsSrc .
+*** obligation 284: search
+search [1,1] in GBC-PROOF : goal(upsTest(flipsSrc, upsBadTarget) == "UPS: target CRC32 mismatch") =>* proved .
+*** obligation 284: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsTest(flipsSrc, upsBadTarget) =>* "UPS: target CRC32 mismatch" .
+*** obligation 285: search
+search [1,1] in GBC-PROOF : goal(bpsIsBps(flipsBps) == true) =>* proved .
+*** obligation 285: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsIsBps(flipsBps) =>* true .
+*** obligation 286: search
+search [1,1] in GBC-PROOF : goal(bpsCheck(flipsBps) == "OK BPS src=96 dst=96 meta=0 crcSrc=5875727f crcDst=a5ceaa83 crcPatch=77ac4f49") =>* proved .
+*** obligation 286: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsCheck(flipsBps) =>* "OK BPS src=96 dst=96 meta=0 crcSrc=5875727f crcDst=a5ceaa83 crcPatch=77ac4f49" .
+*** obligation 287: search
+search [1,1] in GBC-PROOF : goal(bpsTest(flipsSrc, flipsBps) == "OK BPS dst=96") =>* proved .
+*** obligation 287: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsTest(flipsSrc, flipsBps) =>* "OK BPS dst=96" .
+*** obligation 288: search
+search [1,1] in GBC-PROOF : goal(bpsApply(flipsSrc, flipsBps) == flipsDst) =>* proved .
+*** obligation 288: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsApply(flipsSrc, flipsBps) =>* flipsDst .
+*** obligation 289: search
+search [1,1] in GBC-PROOF : goal(patchApply(flipsSrc, flipsBps) == flipsDst) =>* proved .
+*** obligation 289: narrowing
+vu-narrow [1,1] in GBC-PROOF : patchApply(flipsSrc, flipsBps) =>* flipsDst .
+*** obligation 290: search
+search [1,1] in GBC-PROOF : goal(bpsMeta(flipsBps) == eps) =>* proved .
+*** obligation 290: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsMeta(flipsBps) =>* eps .
+*** obligation 291: search
+search [1,1] in GBC-PROOF : goal(bpsPatchCrcOk(replace(flipsBps, 6, 1, p(0))) == false) =>* proved .
+*** obligation 291: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsPatchCrcOk(replace(flipsBps, 6, 1, p(0))) =>* false .
+*** obligation 292: search
+search [1,1] in GBC-PROOF : goal(bpsDisasm(flipsBps) == "SourceRead len=4; TargetRead len=4; SourceRead len=36; TargetRead len=8; SourceRead len=29; TargetCopy len=15 delta=80; ") =>* proved .
+*** obligation 292: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsDisasm(flipsBps) =>* "SourceRead len=4; TargetRead len=4; SourceRead len=36; TargetRead len=8; SourceRead len=29; TargetCopy len=15 delta=80; " .
+*** obligation 293: search
+search [1,1] in GBC-PROOF : goal(bpsApply(flipsSrc, gb("BPS1")) == flipsSrc) =>* proved .
+*** obligation 293: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsApply(flipsSrc, gb("BPS1")) =>* flipsSrc .
+*** obligation 294: search
+search [1,1] in GBC-PROOF : goal(bpsValidPatch(bpsSourceCursor) == true) =>* proved .
+*** obligation 294: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsValidPatch(bpsSourceCursor) =>* true .
+*** obligation 295: search
+search [1,1] in GBC-PROOF : goal(bpsTest(gb("abcd"), bpsSourceCursor) == "OK BPS dst=4") =>* proved .
+*** obligation 295: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsTest(gb("abcd"), bpsSourceCursor) =>* "OK BPS dst=4" .
+*** obligation 296: search
+search [1,1] in GBC-PROOF : goal(bpsApply(gb("abcd"), bpsSourceCursor) == gb("abcd")) =>* proved .
+*** obligation 296: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsApply(gb("abcd"), bpsSourceCursor) =>* gb("abcd") .
+*** obligation 297: search
+search [1,1] in GBC-PROOF : goal(bpsValidPatch(bpsTargetCursor) == true) =>* proved .
+*** obligation 297: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsValidPatch(bpsTargetCursor) =>* true .
+*** obligation 298: search
+search [1,1] in GBC-PROOF : goal(bpsTest(gb("Z"), bpsTargetCursor) == "OK BPS dst=4") =>* proved .
+*** obligation 298: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsTest(gb("Z"), bpsTargetCursor) =>* "OK BPS dst=4" .
+*** obligation 299: search
+search [1,1] in GBC-PROOF : goal(bpsApply(gb("Z"), bpsTargetCursor) == gb("abcb")) =>* proved .
+*** obligation 299: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsApply(gb("Z"), bpsTargetCursor) =>* gb("abcb") .
+*** obligation 300: search
+search [1,1] in GBC-PROOF : goal(bpsValidPatch(bpsInvalidAction) == false) =>* proved .
+*** obligation 300: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsValidPatch(bpsInvalidAction) =>* false .
+*** obligation 301: search
+search [1,1] in GBC-PROOF : goal(bpsCheck(bpsInvalidAction) == "BPS: invalid action stream") =>* proved .
+*** obligation 301: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsCheck(bpsInvalidAction) =>* "BPS: invalid action stream" .
+*** obligation 302: search
+search [1,1] in GBC-PROOF : goal(bpsTest(gb("A"), bpsInvalidAction) == "BPS: invalid action stream") =>* proved .
+*** obligation 302: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsTest(gb("A"), bpsInvalidAction) =>* "BPS: invalid action stream" .
+*** obligation 303: search
+search [1,1] in GBC-PROOF : goal(bpsApply(gb("A"), bpsInvalidAction) == gb("A")) =>* proved .
+*** obligation 303: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsApply(gb("A"), bpsInvalidAction) =>* gb("A") .
+*** obligation 304: search
+search [1,1] in GBC-PROOF : goal(bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, eps)) == flipsDst) =>* proved .
+*** obligation 304: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, eps)) =>* flipsDst .
+*** obligation 305: search
+search [1,1] in GBC-PROOF : goal(bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, gb("meta"))) == flipsDst) =>* proved .
+*** obligation 305: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, gb("meta"))) =>* flipsDst .
+*** obligation 306: search
+search [1,1] in GBC-PROOF : goal(bpsMeta(bpsMake(flipsSrc, flipsDst, gb("meta"))) == gb("meta")) =>* proved .
+*** obligation 306: narrowing
+vu-narrow [1,1] in GBC-PROOF : bpsMeta(bpsMake(flipsSrc, flipsDst, gb("meta"))) =>* gb("meta") .
+*** obligation 307: search
+search [1,1] in GBC-PROOF : goal(upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) == flipsDst) =>* proved .
+*** obligation 307: narrowing
+vu-narrow [1,1] in GBC-PROOF : upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) =>* flipsDst .
+*** obligation 308: search
+search [1,1] in GBC-PROOF : goal(patchApply(flipsSrc, flipsIps) == flipsDst) =>* proved .
+*** obligation 308: narrowing
+vu-narrow [1,1] in GBC-PROOF : patchApply(flipsSrc, flipsIps) =>* flipsDst .
+*** obligation 309: search
+search [1,1] in GBC-PROOF : goal(ipsRecs(flipsIps) == 3) =>* proved .
+*** obligation 309: narrowing
+vu-narrow [1,1] in GBC-PROOF : ipsRecs(flipsIps) =>* 3 .
+*** obligation 310: search
+search [1,1] in GBC-PROOF : goal(patchType(flipsIps) == "IPS") =>* proved .
+*** obligation 310: narrowing
+vu-narrow [1,1] in GBC-PROOF : patchType(flipsIps) =>* "IPS" .
+*** obligation 311: search
+search [1,1] in GBC-PROOF : goal(patchType(flipsBps) == "BPS") =>* proved .
+*** obligation 311: narrowing
+vu-narrow [1,1] in GBC-PROOF : patchType(flipsBps) =>* "BPS" .
+*** obligation 312: search
+search [1,1] in GBC-PROOF : goal(patchType(upsMake(flipsSrc, flipsDst)) == "UPS") =>* proved .
+*** obligation 312: narrowing
+vu-narrow [1,1] in GBC-PROOF : patchType(upsMake(flipsSrc, flipsDst)) =>* "UPS" .
+*** obligation 313: search
+search [1,1] in GBC-PROOF : goal(patchType(gb("XXXXX")) == "unknown") =>* proved .
+*** obligation 313: narrowing
+vu-narrow [1,1] in GBC-PROOF : patchType(gb("XXXXX")) =>* "unknown" .
+*** obligation 314: search
+search [1,1] in GBC-PROOF : goal(tileSize(2) == 16) =>* proved .
+*** obligation 314: narrowing
+vu-narrow [1,1] in GBC-PROOF : tileSize(2) =>* 16 .
+*** obligation 315: search
+search [1,1] in GBC-PROOF : goal(tileSize(4) == 32) =>* proved .
+*** obligation 315: narrowing
+vu-narrow [1,1] in GBC-PROOF : tileSize(4) =>* 32 .
+*** obligation 316: search
+search [1,1] in GBC-PROOF : goal(tile2Pixel(gfxT2, 0, 0) == 1) =>* proved .
+*** obligation 316: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile2Pixel(gfxT2, 0, 0) =>* 1 .
+*** obligation 317: search
+search [1,1] in GBC-PROOF : goal(tile2Pixel(gfxT2, 1, 0) == 0) =>* proved .
+*** obligation 317: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile2Pixel(gfxT2, 1, 0) =>* 0 .
+*** obligation 318: search
+search [1,1] in GBC-PROOF : goal(tile2Pixel(gfxT2, 3, 3) == 1) =>* proved .
+*** obligation 318: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile2Pixel(gfxT2, 3, 3) =>* 1 .
+*** obligation 319: search
+search [1,1] in GBC-PROOF : goal(tile2Pixel(gfxT2, 7, 7) == 1) =>* proved .
+*** obligation 319: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile2Pixel(gfxT2, 7, 7) =>* 1 .
+*** obligation 320: search
+search [1,1] in GBC-PROOF : goal(tile4Pixel(gfxT4, 0, 0) == 1) =>* proved .
+*** obligation 320: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile4Pixel(gfxT4, 0, 0) =>* 1 .
+*** obligation 321: search
+search [1,1] in GBC-PROOF : goal(tile4Pixel(gfxT4, 7, 7) == 1) =>* proved .
+*** obligation 321: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile4Pixel(gfxT4, 7, 7) =>* 1 .
+*** obligation 322: search
+search [1,1] in GBC-PROOF : goal(tile4Pixel(gfxT4, 0, 7) == 8) =>* proved .
+*** obligation 322: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile4Pixel(gfxT4, 0, 7) =>* 8 .
+*** obligation 323: search
+search [1,1] in GBC-PROOF : goal(tile4Pixel(gfxT4, 0, 0) == 1) =>* proved .
+*** obligation 323: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile4Pixel(gfxT4, 0, 0) =>* 1 .
+*** obligation 324: search
+search [1,1] in GBC-PROOF : goal(tilePixel(gfxT4, 4, 7, 7) == 1) =>* proved .
+*** obligation 324: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(gfxT4, 4, 7, 7) =>* 1 .
+*** obligation 325: search
+search [1,1] in GBC-PROOF : goal(tilePixel(gfxT2, 2, 3, 3) == 1) =>* proved .
+*** obligation 325: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(gfxT2, 2, 3, 3) =>* 1 .
+*** obligation 326: search
+search [1,1] in GBC-PROOF : goal(tilePixel(gfxT2, 8, 3, 3) == 0) =>* proved .
+*** obligation 326: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(gfxT2, 8, 3, 3) =>* 0 .
+*** obligation 327: search
+search [1,1] in GBC-PROOF : goal(tile2Pixel(gfxT2, 8, 0) == 0) =>* proved .
+*** obligation 327: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile2Pixel(gfxT2, 8, 0) =>* 0 .
+*** obligation 328: search
+search [1,1] in GBC-PROOF : goal(tile2Pixel(gfxT2, 0, 8) == 0) =>* proved .
+*** obligation 328: narrowing
+vu-narrow [1,1] in GBC-PROOF : tile2Pixel(gfxT2, 0, 8) =>* 0 .
+*** obligation 329: search
+search [1,1] in GBC-PROOF : goal(tileArt(gfxT2, 2) == "o.......\n.o......\n..o.....\n...o....\n....o...\n.....o..\n......o.\n.......o\n") =>* proved .
+*** obligation 329: narrowing
+vu-narrow [1,1] in GBC-PROOF : tileArt(gfxT2, 2) =>* "o.......\n.o......\n..o.....\n...o....\n....o...\n.....o..\n......o.\n.......o\n" .
+*** obligation 330: search
+search [1,1] in GBC-PROOF : goal(tileArtFlat(gfxT2, 2) == "o......./.o....../..o...../...o..../....o.../.....o../......o./.......o") =>* proved .
+*** obligation 330: narrowing
+vu-narrow [1,1] in GBC-PROOF : tileArtFlat(gfxT2, 2) =>* "o......./.o....../..o...../...o..../....o.../.....o../......o./.......o" .
+*** obligation 331: search
+search [1,1] in GBC-PROOF : goal(length(tileArtFlat(gfxT2, 2)) == 71) =>* proved .
+*** obligation 331: narrowing
+vu-narrow [1,1] in GBC-PROOF : length(tileArtFlat(gfxT2, 2)) =>* 71 .
+*** obligation 332: search
+search [1,1] in GBC-PROOF : goal(length(tileArt(gfxT2, 2)) == 72) =>* proved .
+*** obligation 332: narrowing
+vu-narrow [1,1] in GBC-PROOF : length(tileArt(gfxT2, 2)) =>* 72 .
+*** obligation 333: search
+search [1,1] in GBC-PROOF : goal(tileRowArt(gfxT2, 2, 0, 0) == "o.......") =>* proved .
+*** obligation 333: narrowing
+vu-narrow [1,1] in GBC-PROOF : tileRowArt(gfxT2, 2, 0, 0) =>* "o......." .
+*** obligation 334: search
+search [1,1] in GBC-PROOF : goal(tilesCount(gfxT2, 2) == 1) =>* proved .
+*** obligation 334: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilesCount(gfxT2, 2) =>* 1 .
+*** obligation 335: search
+search [1,1] in GBC-PROOF : goal(length(tilesArt(gfxT2 ∙ gfxT2, 2)) == 158) =>* proved .
+*** obligation 335: narrowing
+vu-narrow [1,1] in GBC-PROOF : length(tilesArt(gfxT2 ∙ gfxT2, 2)) =>* 158 .
+*** obligation 336: search
+search [1,1] in GBC-PROOF : goal(tilesCount(gfxT2 ∙ gfxT2, 2) == 2) =>* proved .
+*** obligation 336: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilesCount(gfxT2 ∙ gfxT2, 2) =>* 2 .
+*** obligation 337: search
+search [1,1] in GBC-PROOF : goal(rgb555(31, 0, 0) == 31) =>* proved .
+*** obligation 337: narrowing
+vu-narrow [1,1] in GBC-PROOF : rgb555(31, 0, 0) =>* 31 .
+*** obligation 338: search
+search [1,1] in GBC-PROOF : goal(rgb555(0, 31, 0) == 992) =>* proved .
+*** obligation 338: narrowing
+vu-narrow [1,1] in GBC-PROOF : rgb555(0, 31, 0) =>* 992 .
+*** obligation 339: search
+search [1,1] in GBC-PROOF : goal(rgb555(0, 0, 31) == 31744) =>* proved .
+*** obligation 339: narrowing
+vu-narrow [1,1] in GBC-PROOF : rgb555(0, 0, 31) =>* 31744 .
+*** obligation 340: search
+search [1,1] in GBC-PROOF : goal(palR(rgb555(7, 9, 11)) == 7) =>* proved .
+*** obligation 340: narrowing
+vu-narrow [1,1] in GBC-PROOF : palR(rgb555(7, 9, 11)) =>* 7 .
+*** obligation 341: search
+search [1,1] in GBC-PROOF : goal(palG(rgb555(7, 9, 11)) == 9) =>* proved .
+*** obligation 341: narrowing
+vu-narrow [1,1] in GBC-PROOF : palG(rgb555(7, 9, 11)) =>* 9 .
+*** obligation 342: search
+search [1,1] in GBC-PROOF : goal(palB(rgb555(7, 9, 11)) == 11) =>* proved .
+*** obligation 342: narrowing
+vu-narrow [1,1] in GBC-PROOF : palB(rgb555(7, 9, 11)) =>* 11 .
+*** obligation 343: search
+search [1,1] in GBC-PROOF : goal(palHex(rgb555(31, 0, 0)) == "#ff0000") =>* proved .
+*** obligation 343: narrowing
+vu-narrow [1,1] in GBC-PROOF : palHex(rgb555(31, 0, 0)) =>* "#ff0000" .
+*** obligation 344: search
+search [1,1] in GBC-PROOF : goal(palHex(rgb555(0, 31, 0)) == "#00ff00") =>* proved .
+*** obligation 344: narrowing
+vu-narrow [1,1] in GBC-PROOF : palHex(rgb555(0, 31, 0)) =>* "#00ff00" .
+*** obligation 345: search
+search [1,1] in GBC-PROOF : goal(palHex(rgb555(0, 0, 31)) == "#0000ff") =>* proved .
+*** obligation 345: narrowing
+vu-narrow [1,1] in GBC-PROOF : palHex(rgb555(0, 0, 31)) =>* "#0000ff" .
+*** obligation 346: search
+search [1,1] in GBC-PROOF : goal(palHex(rgb555(31, 31, 31)) == "#ffffff") =>* proved .
+*** obligation 346: narrowing
+vu-narrow [1,1] in GBC-PROOF : palHex(rgb555(31, 31, 31)) =>* "#ffffff" .
+*** obligation 347: search
+search [1,1] in GBC-PROOF : goal(palName(rgb555(31, 0, 0)) == "red") =>* proved .
+*** obligation 347: narrowing
+vu-narrow [1,1] in GBC-PROOF : palName(rgb555(31, 0, 0)) =>* "red" .
+*** obligation 348: search
+search [1,1] in GBC-PROOF : goal(palName(rgb555(31, 31, 31)) == "white") =>* proved .
+*** obligation 348: narrowing
+vu-narrow [1,1] in GBC-PROOF : palName(rgb555(31, 31, 31)) =>* "white" .
+*** obligation 349: search
+search [1,1] in GBC-PROOF : goal(palName(rgb555(0, 0, 0)) == "black") =>* proved .
+*** obligation 349: narrowing
+vu-narrow [1,1] in GBC-PROOF : palName(rgb555(0, 0, 0)) =>* "black" .
+*** obligation 350: search
+search [1,1] in GBC-PROOF : goal(palName(rgb555(0, 31, 0)) == "green") =>* proved .
+*** obligation 350: narrowing
+vu-narrow [1,1] in GBC-PROOF : palName(rgb555(0, 31, 0)) =>* "green" .
+*** obligation 351: search
+search [1,1] in GBC-PROOF : goal(palSize(2) == 8) =>* proved .
+*** obligation 351: narrowing
+vu-narrow [1,1] in GBC-PROOF : palSize(2) =>* 8 .
+*** obligation 352: search
+search [1,1] in GBC-PROOF : goal(palSize(4) == 16) =>* proved .
+*** obligation 352: narrowing
+vu-narrow [1,1] in GBC-PROOF : palSize(4) =>* 16 .
+*** obligation 353: search
+search [1,1] in GBC-PROOF : goal(palGet(palSet(zeros(8), 2, rgb555(31, 0, 0)), 2) == 31) =>* proved .
+*** obligation 353: narrowing
+vu-narrow [1,1] in GBC-PROOF : palGet(palSet(zeros(8), 2, rgb555(31, 0, 0)), 2) =>* 31 .
+*** obligation 354: search
+search [1,1] in GBC-PROOF : goal(palHexes(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3) == "#ffffff #ff0000 #000000") =>* proved .
+*** obligation 354: narrowing
+vu-narrow [1,1] in GBC-PROOF : palHexes(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3) =>* "#ffffff #ff0000 #000000" .
+*** obligation 355: search
+search [1,1] in GBC-PROOF : goal(palNames(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3) == "white red black") =>* proved .
+*** obligation 355: narrowing
+vu-narrow [1,1] in GBC-PROOF : palNames(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3) =>* "white red black" .
+*** obligation 356: search
+search [1,1] in GBC-PROOF : goal(tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 0, 0) == 3) =>* proved .
+*** obligation 356: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 0, 0) =>* 3 .
+*** obligation 357: search
+search [1,1] in GBC-PROOF : goal(tilePixel(editPixel(gfxT2, 2, 7, 7, 2), 2, 7, 7) == 2) =>* proved .
+*** obligation 357: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(editPixel(gfxT2, 2, 7, 7, 2), 2, 7, 7) =>* 2 .
+*** obligation 358: search
+search [1,1] in GBC-PROOF : goal(tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 7, 7) == 1) =>* proved .
+*** obligation 358: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 7, 7) =>* 1 .
+*** obligation 359: search
+search [1,1] in GBC-PROOF : goal(tilePixel(editPixel(gfxT4, 4, 0, 0, 12), 4, 0, 0) == 12) =>* proved .
+*** obligation 359: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(editPixel(gfxT4, 4, 0, 0, 12), 4, 0, 0) =>* 12 .
+*** obligation 360: search
+search [1,1] in GBC-PROOF : goal(tilePixel(editPixel(gfxT4, 4, 7, 7, 15), 4, 7, 7) == 15) =>* proved .
+*** obligation 360: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(editPixel(gfxT4, 4, 7, 7, 15), 4, 7, 7) =>* 15 .
+*** obligation 361: search
+search [1,1] in GBC-PROOF : goal(tilePixel(editPixel(gfxT4, 4, 0, 7, 14), 4, 7, 7) == 1) =>* proved .
+*** obligation 361: narrowing
+vu-narrow [1,1] in GBC-PROOF : tilePixel(editPixel(gfxT4, 4, 0, 7, 14), 4, 7, 7) =>* 1 .
+*** obligation 362: search
+search [1,1] in GBC-PROOF : goal(gbLen(editPixel(gfxT2, 2, 0, 0, 3)) == 16) =>* proved .
+*** obligation 362: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLen(editPixel(gfxT2, 2, 0, 0, 3)) =>* 16 .
+*** obligation 363: search
+search [1,1] in GBC-PROOF : goal(setBit(255, 0, 0) == 254) =>* proved .
+*** obligation 363: narrowing
+vu-narrow [1,1] in GBC-PROOF : setBit(255, 0, 0) =>* 254 .
+*** obligation 364: search
+search [1,1] in GBC-PROOF : goal(setBit(0, 7, 1) == 128) =>* proved .
+*** obligation 364: narrowing
+vu-narrow [1,1] in GBC-PROOF : setBit(0, 7, 1) =>* 128 .
+*** obligation 365: search
+search [1,1] in GBC-PROOF : goal(screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 0, 0) == "o.......o.......") =>* proved .
+*** obligation 365: narrowing
+vu-narrow [1,1] in GBC-PROOF : screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 0, 0) =>* "o.......o......." .
+*** obligation 366: search
+search [1,1] in GBC-PROOF : goal(screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 1, 0) == ".o.......o......") =>* proved .
+*** obligation 366: narrowing
+vu-narrow [1,1] in GBC-PROOF : screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 1, 0) =>* ".o.......o......" .
+*** obligation 367: search
+search [1,1] in GBC-PROOF : goal(NR13 == 65299) =>* proved .
+*** obligation 367: narrowing
+vu-narrow [1,1] in GBC-PROOF : NR13 =>* 65299 .
+*** obligation 368: search
+search [1,1] in GBC-PROOF : goal(NR14 == 65300) =>* proved .
+*** obligation 368: narrowing
+vu-narrow [1,1] in GBC-PROOF : NR14 =>* 65300 .
+*** obligation 369: search
+search [1,1] in GBC-PROOF : goal(NR52 == 65318) =>* proved .
+*** obligation 369: narrowing
+vu-narrow [1,1] in GBC-PROOF : NR52 =>* 65318 .
+*** obligation 370: search
+search [1,1] in GBC-PROOF : goal(regName(NR13) == "NR13") =>* proved .
+*** obligation 370: narrowing
+vu-narrow [1,1] in GBC-PROOF : regName(NR13) =>* "NR13" .
+*** obligation 371: search
+search [1,1] in GBC-PROOF : goal(regName(NR14) == "NR14") =>* proved .
+*** obligation 371: narrowing
+vu-narrow [1,1] in GBC-PROOF : regName(NR14) =>* "NR14" .
+*** obligation 372: search
+search [1,1] in GBC-PROOF : goal(regName(65000) == "FFe8") =>* proved .
+*** obligation 372: narrowing
+vu-narrow [1,1] in GBC-PROOF : regName(65000) =>* "FFe8" .
+*** obligation 373: search
+search [1,1] in GBC-PROOF : goal(evKind(1) == "WRITE") =>* proved .
+*** obligation 373: narrowing
+vu-narrow [1,1] in GBC-PROOF : evKind(1) =>* "WRITE" .
+*** obligation 374: search
+search [1,1] in GBC-PROOF : goal(evKind(2) == "WAIT") =>* proved .
+*** obligation 374: narrowing
+vu-narrow [1,1] in GBC-PROOF : evKind(2) =>* "WAIT" .
+*** obligation 375: search
+search [1,1] in GBC-PROOF : goal(evKind(0) == "END") =>* proved .
+*** obligation 375: narrowing
+vu-narrow [1,1] in GBC-PROOF : evKind(0) =>* "END" .
+*** obligation 376: search
+search [1,1] in GBC-PROOF : goal(streamText(apuStream) == "WRITE NR13=40; WRITE NR14=86; WAIT 60; END") =>* proved .
+*** obligation 376: narrowing
+vu-narrow [1,1] in GBC-PROOF : streamText(apuStream) =>* "WRITE NR13=40; WRITE NR14=86; WAIT 60; END" .
+*** obligation 377: search
+search [1,1] in GBC-PROOF : goal(streamText(eps) == "END") =>* proved .
+*** obligation 377: narrowing
+vu-narrow [1,1] in GBC-PROOF : streamText(eps) =>* "END" .
+*** obligation 378: search
+search [1,1] in GBC-PROOF : goal(countWait(apuStream) == 1) =>* proved .
+*** obligation 378: narrowing
+vu-narrow [1,1] in GBC-PROOF : countWait(apuStream) =>* 1 .
+*** obligation 379: search
+search [1,1] in GBC-PROOF : goal(totalTicks(apuStream) == 60) =>* proved .
+*** obligation 379: narrowing
+vu-narrow [1,1] in GBC-PROOF : totalTicks(apuStream) =>* 60 .
+*** obligation 380: search
+search [1,1] in GBC-PROOF : goal(ch1Freq(64, 134) == 1600) =>* proved .
+*** obligation 380: narrowing
+vu-narrow [1,1] in GBC-PROOF : ch1Freq(64, 134) =>* 1600 .
+*** obligation 381: search
+search [1,1] in GBC-PROOF : goal(ch1Trigger(134) == true) =>* proved .
+*** obligation 381: narrowing
+vu-narrow [1,1] in GBC-PROOF : ch1Trigger(134) =>* true .
+*** obligation 382: search
+search [1,1] in GBC-PROOF : goal(ch1Trigger(6) == false) =>* proved .
+*** obligation 382: narrowing
+vu-narrow [1,1] in GBC-PROOF : ch1Trigger(6) =>* false .
+*** obligation 383: search
+search [1,1] in GBC-PROOF : goal(ch1FreqOf(apuStream) == 1600) =>* proved .
+*** obligation 383: narrowing
+vu-narrow [1,1] in GBC-PROOF : ch1FreqOf(apuStream) =>* 1600 .
+*** obligation 384: search
+search [1,1] in GBC-PROOF : goal(regToFreq(1792) == 512) =>* proved .
+*** obligation 384: narrowing
+vu-narrow [1,1] in GBC-PROOF : regToFreq(1792) =>* 512 .
+*** obligation 385: search
+search [1,1] in GBC-PROOF : goal(regToFreq(0) == 64) =>* proved .
+*** obligation 385: narrowing
+vu-narrow [1,1] in GBC-PROOF : regToFreq(0) =>* 64 .
+*** obligation 386: search
+search [1,1] in GBC-PROOF : goal(freqToReg(440) == 1751) =>* proved .
+*** obligation 386: narrowing
+vu-narrow [1,1] in GBC-PROOF : freqToReg(440) =>* 1751 .
+*** obligation 387: search
+search [1,1] in GBC-PROOF : goal(noteName(57) == "A4") =>* proved .
+*** obligation 387: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteName(57) =>* "A4" .
+*** obligation 388: search
+search [1,1] in GBC-PROOF : goal(noteName(60) == "C5") =>* proved .
+*** obligation 388: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteName(60) =>* "C5" .
+*** obligation 389: search
+search [1,1] in GBC-PROOF : goal(noteName(0) == "C0") =>* proved .
+*** obligation 389: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteName(0) =>* "C0" .
+*** obligation 390: search
+search [1,1] in GBC-PROOF : goal(noteLetter(11) == "B") =>* proved .
+*** obligation 390: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteLetter(11) =>* "B" .
+*** obligation 391: search
+search [1,1] in GBC-PROOF : goal(noteFreq(57) == 440) =>* proved .
+*** obligation 391: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteFreq(57) =>* 440 .
+*** obligation 392: search
+search [1,1] in GBC-PROOF : goal(noteFreq(69) == 867) =>* proved .
+*** obligation 392: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteFreq(69) =>* 867 .
+*** obligation 393: search
+search [1,1] in GBC-PROOF : goal(noteFreq(45) == 216) =>* proved .
+*** obligation 393: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteFreq(45) =>* 216 .
+*** obligation 394: search
+search [1,1] in GBC-PROOF : goal(noteFreq(81) == 1719) =>* proved .
+*** obligation 394: narrowing
+vu-narrow [1,1] in GBC-PROOF : noteFreq(81) =>* 1719 .
+*** obligation 395: search
+search [1,1] in GBC-PROOF : goal(nearestNote(440) == 57) =>* proved .
+*** obligation 395: narrowing
+vu-narrow [1,1] in GBC-PROOF : nearestNote(440) =>* 57 .
+*** obligation 396: search
+search [1,1] in GBC-PROOF : goal(nearestNote(880) == 69) =>* proved .
+*** obligation 396: narrowing
+vu-narrow [1,1] in GBC-PROOF : nearestNote(880) =>* 69 .
+*** obligation 397: search
+search [1,1] in GBC-PROOF : goal(nearestNote(261) == 48) =>* proved .
+*** obligation 397: narrowing
+vu-narrow [1,1] in GBC-PROOF : nearestNote(261) =>* 48 .
+*** obligation 398: search
+search [1,1] in GBC-PROOF : goal(dump(mvlq(0)) == "00") =>* proved .
+*** obligation 398: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(mvlq(0)) =>* "00" .
+*** obligation 399: search
+search [1,1] in GBC-PROOF : goal(dump(mvlq(127)) == "7f") =>* proved .
+*** obligation 399: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(mvlq(127)) =>* "7f" .
+*** obligation 400: search
+search [1,1] in GBC-PROOF : goal(dump(mvlq(128)) == "81 00") =>* proved .
+*** obligation 400: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(mvlq(128)) =>* "81 00" .
+*** obligation 401: search
+search [1,1] in GBC-PROOF : goal(dump(mvlq(1000)) == "87 68") =>* proved .
+*** obligation 401: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(mvlq(1000)) =>* "87 68" .
+*** obligation 402: search
+search [1,1] in GBC-PROOF : goal(dump(midiHeader(1)) == "4d 54 68 64 00 00 00 06 00 01 00 01 00 18") =>* proved .
+*** obligation 402: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(midiHeader(1)) =>* "4d 54 68 64 00 00 00 06 00 01 00 01 00 18" .
+*** obligation 403: search
+search [1,1] in GBC-PROOF : goal(gbLen(midiFile(apuStream)) == 42) =>* proved .
+*** obligation 403: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLen(midiFile(apuStream)) =>* 42 .
+*** obligation 404: search
+search [1,1] in GBC-PROOF : goal(gbLen(midiFromNotes(parseHex("39 18 3c 18"))) == 49) =>* proved .
+*** obligation 404: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLen(midiFromNotes(parseHex("39 18 3c 18"))) =>* 49 .
+*** obligation 405: search
+search [1,1] in GBC-PROOF : goal(slice(midiFile(apuStream), 0, 4) == gb("MThd")) =>* proved .
+*** obligation 405: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(midiFile(apuStream), 0, 4) =>* gb("MThd") .
+*** obligation 406: search
+search [1,1] in GBC-PROOF : goal(slice(midiFile(apuStream), 14, 4) == gb("MTrk")) =>* proved .
+*** obligation 406: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(midiFile(apuStream), 14, 4) =>* gb("MTrk") .
+*** obligation 407: search
+search [1,1] in GBC-PROOF : goal(slice(midiFile(apuStream), 22, 7) == parseHex("00 ff 51 03 06 1a 80")) =>* proved .
+*** obligation 407: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(midiFile(apuStream), 22, 7) =>* parseHex("00 ff 51 03 06 1a 80") .
+*** obligation 408: search
+search [1,1] in GBC-PROOF : goal(slice(midiFile(apuStream), 29, 6) == parseHex("90 32 64 50 80 32")) =>* proved .
+*** obligation 408: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(midiFile(apuStream), 29, 6) =>* parseHex("90 32 64 50 80 32") .
+*** obligation 409: search
+search [1,1] in GBC-PROOF : goal(slice(midiFile(apuStream), 36, 4) == parseHex("84 58 00 ff")) =>* proved .
+*** obligation 409: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(midiFile(apuStream), 36, 4) =>* parseHex("84 58 00 ff") .
+*** obligation 410: search
+search [1,1] in GBC-PROOF : goal(slice(midiFile(apuStream), 40, 2) == parseHex("2f 00")) =>* proved .
+*** obligation 410: narrowing
+vu-narrow [1,1] in GBC-PROOF : slice(midiFile(apuStream), 40, 2) =>* parseHex("2f 00") .
+*** obligation 411: search
+search [1,1] in GBC-PROOF : goal(pad("ab", 4, " ") == "ab  ") =>* proved .
+*** obligation 411: narrowing
+vu-narrow [1,1] in GBC-PROOF : pad("ab", 4, " ") =>* "ab  " .
+*** obligation 412: search
+search [1,1] in GBC-PROOF : goal(trackerLine(1, 1, 57) == "1   | ch1 | A4  | 440 Hz") =>* proved .
+*** obligation 412: narrowing
+vu-narrow [1,1] in GBC-PROOF : trackerLine(1, 1, 57) =>* "1   | ch1 | A4  | 440 Hz" .
+*** obligation 413: search
+search [1,1] in GBC-PROOF : goal(trackerNote(1, 57, 24) == "1   | A4  | 24  | ") =>* proved .
+*** obligation 413: narrowing
+vu-narrow [1,1] in GBC-PROOF : trackerNote(1, 57, 24) =>* "1   | A4  | 24  | " .
+*** obligation 414: search
+search [1,1] in GBC-PROOF : goal(trackerHeader == "step| note | tick | ") =>* proved .
+*** obligation 414: narrowing
+vu-narrow [1,1] in GBC-PROOF : trackerHeader =>* "step| note | tick | " .
+*** obligation 415: search
+search [1,1] in GBC-PROOF : goal(gsSize(miniSet) == 3) =>* proved .
+*** obligation 415: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsSize(miniSet) =>* 3 .
+*** obligation 416: search
+search [1,1] in GBC-PROOF : goal(gsHas(miniSet, 65) == true) =>* proved .
+*** obligation 416: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsHas(miniSet, 65) =>* true .
+*** obligation 417: search
+search [1,1] in GBC-PROOF : goal(gsHas(miniSet, 67) == false) =>* proved .
+*** obligation 417: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsHas(miniSet, 67) =>* false .
+*** obligation 418: search
+search [1,1] in GBC-PROOF : goal(glW(gsFind(miniSet, 65)) == 8) =>* proved .
+*** obligation 418: narrowing
+vu-narrow [1,1] in GBC-PROOF : glW(gsFind(miniSet, 65)) =>* 8 .
+*** obligation 419: search
+search [1,1] in GBC-PROOF : goal(glH(gsFind(miniSet, 65)) == 8) =>* proved .
+*** obligation 419: narrowing
+vu-narrow [1,1] in GBC-PROOF : glH(gsFind(miniSet, 65)) =>* 8 .
+*** obligation 420: search
+search [1,1] in GBC-PROOF : goal(glPix(gsFind(miniSet, 65), 1, 1) == 0) =>* proved .
+*** obligation 420: narrowing
+vu-narrow [1,1] in GBC-PROOF : glPix(gsFind(miniSet, 65), 1, 1) =>* 0 .
+*** obligation 421: search
+search [1,1] in GBC-PROOF : goal(glPix(gsFind(miniSet, 65), 3, 1) == 1) =>* proved .
+*** obligation 421: narrowing
+vu-narrow [1,1] in GBC-PROOF : glPix(gsFind(miniSet, 65), 3, 1) =>* 1 .
+*** obligation 422: search
+search [1,1] in GBC-PROOF : goal(glPix(gsFind(miniSet, 65), 0, 0) == 0) =>* proved .
+*** obligation 422: narrowing
+vu-narrow [1,1] in GBC-PROOF : glPix(gsFind(miniSet, 65), 0, 0) =>* 0 .
+*** obligation 423: search
+search [1,1] in GBC-PROOF : goal(glRowByte(gsFind(miniSet, 65), 1) == 24) =>* proved .
+*** obligation 423: narrowing
+vu-narrow [1,1] in GBC-PROOF : glRowByte(gsFind(miniSet, 65), 1) =>* 24 .
+*** obligation 424: search
+search [1,1] in GBC-PROOF : goal(glyphArt(gsFind(miniSet, 65)) == "........\n...##...\n..#..#..\n.#....#.\n.#....#.\n.######.\n.#....#.\n.#....#.\n") =>* proved .
+*** obligation 424: narrowing
+vu-narrow [1,1] in GBC-PROOF : glyphArt(gsFind(miniSet, 65)) =>* "........\n...##...\n..#..#..\n.#....#.\n.#....#.\n.######.\n.#....#.\n.#....#.\n" .
+*** obligation 425: search
+search [1,1] in GBC-PROOF : goal(dump(tile1FromGlyph(gsFind(miniSet, 65))) == "00 18 24 42 42 7e 42 42") =>* proved .
+*** obligation 425: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(tile1FromGlyph(gsFind(miniSet, 65))) =>* "00 18 24 42 42 7e 42 42" .
+*** obligation 426: search
+search [1,1] in GBC-PROOF : goal(dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) == "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00") =>* proved .
+*** obligation 426: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) =>* "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00" .
+*** obligation 427: search
+search [1,1] in GBC-PROOF : goal(dump(tile2FromGlyph(gsFind(miniSet, 65), 2)) == "00 00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42") =>* proved .
+*** obligation 427: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(tile2FromGlyph(gsFind(miniSet, 65), 2)) =>* "00 00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42" .
+*** obligation 428: search
+search [1,1] in GBC-PROOF : goal(dump(tile2FromGlyph(gsFind(miniSet, 65), 3)) == "00 00 18 18 24 24 42 42 42 42 7e 7e 42 42 42 42") =>* proved .
+*** obligation 428: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(tile2FromGlyph(gsFind(miniSet, 65), 3)) =>* "00 00 18 18 24 24 42 42 42 42 7e 7e 42 42 42 42" .
+*** obligation 429: search
+search [1,1] in GBC-PROOF : goal(dump(fontTiles(miniSet, 65, 2, 1)) == "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00 00 00 7c 00 42 00 42 00 7c 00 42 00 42 00 7c 00") =>* proved .
+*** obligation 429: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(fontTiles(miniSet, 65, 2, 1)) =>* "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00 00 00 7c 00 42 00 42 00 7c 00 42 00 42 00 7c 00" .
+*** obligation 430: search
+search [1,1] in GBC-PROOF : goal(dump(fontTiles1(miniSet, 65, 2)) == "00 18 24 42 42 7e 42 42 00 7c 42 42 7c 42 42 7c") =>* proved .
+*** obligation 430: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(fontTiles1(miniSet, 65, 2)) =>* "00 18 24 42 42 7e 42 42 00 7c 42 42 7c 42 42 7c" .
+*** obligation 431: search
+search [1,1] in GBC-PROOF : goal(gbLen(fontTiles(miniSet, 65, 2, 1)) == 32) =>* proved .
+*** obligation 431: narrowing
+vu-narrow [1,1] in GBC-PROOF : gbLen(fontTiles(miniSet, 65, 2, 1)) =>* 32 .
+*** obligation 432: search
+search [1,1] in GBC-PROOF : goal(fontTbl(65, 3) == "41=A\n42=B\n43=C\n") =>* proved .
+*** obligation 432: narrowing
+vu-narrow [1,1] in GBC-PROOF : fontTbl(65, 3) =>* "41=A\n42=B\n43=C\n" .
+*** obligation 433: search
+search [1,1] in GBC-PROOF : goal(glH(glTrim(gsFind(miniSet, 33))) == 7) =>* proved .
+*** obligation 433: narrowing
+vu-narrow [1,1] in GBC-PROOF : glH(glTrim(gsFind(miniSet, 33))) =>* 7 .
+*** obligation 434: search
+search [1,1] in GBC-PROOF : goal(glW(glTrim(gsFind(miniSet, 33))) == 8) =>* proved .
+*** obligation 434: narrowing
+vu-narrow [1,1] in GBC-PROOF : glW(glTrim(gsFind(miniSet, 33))) =>* 8 .
+*** obligation 435: search
+search [1,1] in GBC-PROOF : goal(glyphArt(glAdapt(gsFind(miniSet, 33), 1)) == "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n") =>* proved .
+*** obligation 435: narrowing
+vu-narrow [1,1] in GBC-PROOF : glyphArt(glAdapt(gsFind(miniSet, 33), 1)) =>* "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n" .
+*** obligation 436: search
+search [1,1] in GBC-PROOF : goal(glyphArt(glAdapt(gsFind(miniSet, 33), 0)) == "........\n...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n") =>* proved .
+*** obligation 436: narrowing
+vu-narrow [1,1] in GBC-PROOF : glyphArt(glAdapt(gsFind(miniSet, 33), 0)) =>* "........\n...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n" .
+*** obligation 437: search
+search [1,1] in GBC-PROOF : goal(glyphArt(glAdapt(gsFind(miniSet, 33), 4)) == "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n") =>* proved .
+*** obligation 437: narrowing
+vu-narrow [1,1] in GBC-PROOF : glyphArt(glAdapt(gsFind(miniSet, 33), 4)) =>* "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n" .
+*** obligation 438: search
+search [1,1] in GBC-PROOF : goal(glyphArt(glAdapt(gsFind(miniSet, 33), 3)) == "........\n...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n") =>* proved .
+*** obligation 438: narrowing
+vu-narrow [1,1] in GBC-PROOF : glyphArt(glAdapt(gsFind(miniSet, 33), 3)) =>* "........\n...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n" .
+*** obligation 439: search
+search [1,1] in GBC-PROOF : goal(glyphArt(glAdapt(gsFind(miniSet, 33), 2)) == "...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n........\n") =>* proved .
+*** obligation 439: narrowing
+vu-narrow [1,1] in GBC-PROOF : glyphArt(glAdapt(gsFind(miniSet, 33), 2)) =>* "...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n........\n" .
+*** obligation 440: search
+search [1,1] in GBC-PROOF : goal(dump(glRows(glShiftDown(glTrim(gsFind(miniSet, 33)), 3))) == "00 00 00 18 18 18 18 18") =>* proved .
+*** obligation 440: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(glRows(glShiftDown(glTrim(gsFind(miniSet, 33)), 3))) =>* "00 00 00 18 18 18 18 18" .
+*** obligation 441: search
+search [1,1] in GBC-PROOF : goal(dump(slice(fontRom, 16640, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 65), 1))) =>* proved .
+*** obligation 441: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(slice(fontRom, 16640, 16)) =>* dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) .
+*** obligation 442: search
+search [1,1] in GBC-PROOF : goal(dump(slice(fontRom, 16656, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 66), 1))) =>* proved .
+*** obligation 442: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(slice(fontRom, 16656, 16)) =>* dump(tile2FromGlyph(gsFind(miniSet, 66), 1)) .
+*** obligation 443: search
+search [1,1] in GBC-PROOF : goal(insertFontTiles(bankedRom, zeros(16), 1, 16390) == replace(bankedRom, 16390, 16, zeros(16))) =>* proved .
+*** obligation 443: narrowing
+vu-narrow [1,1] in GBC-PROOF : insertFontTiles(bankedRom, zeros(16), 1, 16390) =>* replace(bankedRom, 16390, 16, zeros(16)) .
+*** obligation 444: search
+search [1,1] in GBC-PROOF : goal(dump(slice(insertFontTilesAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1), 16385, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 65), 1))) =>* proved .
+*** obligation 444: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(slice(insertFontTilesAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1), 16385, 16)) =>* dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) .
+*** obligation 445: search
+search [1,1] in GBC-PROOF : goal(dump(slice(applyScript(rawRom, fontPatchAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1, 32)), 32, 2)) == "01 40") =>* proved .
+*** obligation 445: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(slice(applyScript(rawRom, fontPatchAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1, 32)), 32, 2)) =>* "01 40" .
+*** obligation 446: search
+search [1,1] in GBC-PROOF : goal(dump(slice(applyScript(rawRom, fontPatch(fontTiles(miniSet, 66, 1, 1), 1, 16640, 32)), 32, 2)) == "00 41") =>* proved .
+*** obligation 446: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(slice(applyScript(rawRom, fontPatch(fontTiles(miniSet, 66, 1, 1), 1, 16640, 32)), 32, 2)) =>* "00 41" .
+*** obligation 447: search
+search [1,1] in GBC-PROOF : goal(trimCR("AB" + char(13)) == "AB") =>* proved .
+*** obligation 447: narrowing
+vu-narrow [1,1] in GBC-PROOF : trimCR("AB" + char(13)) =>* "AB" .
+*** obligation 448: search
+search [1,1] in GBC-PROOF : goal(trimCR("AB") == "AB") =>* proved .
+*** obligation 448: narrowing
+vu-narrow [1,1] in GBC-PROOF : trimCR("AB") =>* "AB" .
+*** obligation 449: search
+search [1,1] in GBC-PROOF : goal(leadNum(" 12 34") == 12) =>* proved .
+*** obligation 449: narrowing
+vu-narrow [1,1] in GBC-PROOF : leadNum(" 12 34") =>* 12 .
+*** obligation 450: search
+search [1,1] in GBC-PROOF : goal(encVal("ENCODING 65") == 65) =>* proved .
+*** obligation 450: narrowing
+vu-narrow [1,1] in GBC-PROOF : encVal("ENCODING 65") =>* 65 .
+*** obligation 451: search
+search [1,1] in GBC-PROOF : goal(encVal("ENCODING -1") == 999) =>* proved .
+*** obligation 451: narrowing
+vu-narrow [1,1] in GBC-PROOF : encVal("ENCODING -1") =>* 999 .
+*** obligation 452: search
+search [1,1] in GBC-PROOF : goal(bbxW("BBX 8 16 0 -4") == 8) =>* proved .
+*** obligation 452: narrowing
+vu-narrow [1,1] in GBC-PROOF : bbxW("BBX 8 16 0 -4") =>* 8 .
+*** obligation 453: search
+search [1,1] in GBC-PROOF : goal(bbxH("BBX 8 16 0 -4") == 16) =>* proved .
+*** obligation 453: narrowing
+vu-narrow [1,1] in GBC-PROOF : bbxH("BBX 8 16 0 -4") =>* 16 .
+*** obligation 454: search
+search [1,1] in GBC-PROOF : goal(isHexLine("7C") == true) =>* proved .
+*** obligation 454: narrowing
+vu-narrow [1,1] in GBC-PROOF : isHexLine("7C") =>* true .
+*** obligation 455: search
+search [1,1] in GBC-PROOF : goal(isHexLine("STARTCHAR") == false) =>* proved .
+*** obligation 455: narrowing
+vu-narrow [1,1] in GBC-PROOF : isHexLine("STARTCHAR") =>* false .
+*** obligation 456: search
+search [1,1] in GBC-PROOF : goal(lineByte("7C") == 124) =>* proved .
+*** obligation 456: narrowing
+vu-narrow [1,1] in GBC-PROOF : lineByte("7C") =>* 124 .
+*** obligation 457: search
+search [1,1] in GBC-PROOF : goal(gsSize(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2)) == 2) =>* proved .
+*** obligation 457: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsSize(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2)) =>* 2 .
+*** obligation 458: search
+search [1,1] in GBC-PROOF : goal(glyphArt(gsFind(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2), 66)) == "########\n########\n########\n########\n########\n########\n########\n########\n") =>* proved .
+*** obligation 458: narrowing
+vu-narrow [1,1] in GBC-PROOF : glyphArt(gsFind(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2), 66)) =>* "########\n########\n########\n########\n########\n########\n########\n########\n" .
+*** obligation 459: search
+search [1,1] in GBC-PROOF : goal(psf1Count(0) == 256) =>* proved .
+*** obligation 459: narrowing
+vu-narrow [1,1] in GBC-PROOF : psf1Count(0) =>* 256 .
+*** obligation 460: search
+search [1,1] in GBC-PROOF : goal(psf1Count(1) == 512) =>* proved .
+*** obligation 460: narrowing
+vu-narrow [1,1] in GBC-PROOF : psf1Count(1) =>* 512 .
+*** obligation 461: search
+search [1,1] in GBC-PROOF : goal(gsSize(psf1Glyphs(parseHex("36 04 00 08") ∙ zeros(8) ∙ zeros(2048))) == 256) =>* proved .
+*** obligation 461: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsSize(psf1Glyphs(parseHex("36 04 00 08") ∙ zeros(8) ∙ zeros(2048))) =>* 256 .
+*** obligation 462: search
+search [1,1] in GBC-PROOF : goal(gsSize(psf1Glyphs(parseHex("36 04 01 08") ∙ zeros(4096))) == 512) =>* proved .
+*** obligation 462: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsSize(psf1Glyphs(parseHex("36 04 01 08") ∙ zeros(4096))) =>* 512 .
+*** obligation 463: search
+search [1,1] in GBC-PROOF : goal(gsSize(psf1Glyphs(zeros(16))) == 0) =>* proved .
+*** obligation 463: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsSize(psf1Glyphs(zeros(16))) =>* 0 .
+*** obligation 464: search
+search [1,1] in GBC-PROOF : goal(gsSize(bdfParse("")) == 0) =>* proved .
+*** obligation 464: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsSize(bdfParse("")) =>* 0 .
+*** obligation 465: search
+search [1,1] in GBC-PROOF : goal(glBold(gl(8, 2, parseHex("00 18"))) == gl(8, 2, parseHex("00 1C"))) =>* proved .
+*** obligation 465: narrowing
+vu-narrow [1,1] in GBC-PROOF : glBold(gl(8, 2, parseHex("00 18"))) =>* gl(8, 2, parseHex("00 1C")) .
+*** obligation 466: search
+search [1,1] in GBC-PROOF : goal(gsAdapt(miniSet, 1) == gsAdapt(miniSet, 1)) =>* proved .
+*** obligation 466: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsAdapt(miniSet, 1) =>* gsAdapt(miniSet, 1) .
+*** obligation 467: search
+search [1,1] in GBC-PROOF : goal(gsArt(miniSet, 65) == glyphArt(gsFind(miniSet, 65))) =>* proved .
+*** obligation 467: narrowing
+vu-narrow [1,1] in GBC-PROOF : gsArt(miniSet, 65) =>* glyphArt(gsFind(miniSet, 65)) .
+*** obligation 468: search
+search [1,1] in GBC-PROOF : goal(region(65023) == "ECHO") =>* proved .
+*** obligation 468: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65023) =>* "ECHO" .
+*** obligation 469: search
+search [1,1] in GBC-PROOF : goal(region(65024) == "OAM") =>* proved .
+*** obligation 469: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65024) =>* "OAM" .
+*** obligation 470: search
+search [1,1] in GBC-PROOF : goal(region(65183) == "OAM") =>* proved .
+*** obligation 470: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65183) =>* "OAM" .
+*** obligation 471: search
+search [1,1] in GBC-PROOF : goal(region(65184) == "UNUSABLE") =>* proved .
+*** obligation 471: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65184) =>* "UNUSABLE" .
+*** obligation 472: search
+search [1,1] in GBC-PROOF : goal(region(65279) == "UNUSABLE") =>* proved .
+*** obligation 472: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65279) =>* "UNUSABLE" .
+*** obligation 473: search
+search [1,1] in GBC-PROOF : goal(region(65280) == "IO") =>* proved .
+*** obligation 473: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65280) =>* "IO" .
+*** obligation 474: search
+search [1,1] in GBC-PROOF : goal(region(65407) == "IO") =>* proved .
+*** obligation 474: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65407) =>* "IO" .
+*** obligation 475: search
+search [1,1] in GBC-PROOF : goal(region(65408) == "HRAM") =>* proved .
+*** obligation 475: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65408) =>* "HRAM" .
+*** obligation 476: search
+search [1,1] in GBC-PROOF : goal(region(65536) == "INVALID") =>* proved .
+*** obligation 476: narrowing
+vu-narrow [1,1] in GBC-PROOF : region(65536) =>* "INVALID" .
+*** obligation 477: search
+search [1,1] in GBC-PROOF : goal(tHas(tent(65, "A"), 65) == true) =>* proved .
+*** obligation 477: narrowing
+vu-narrow [1,1] in GBC-PROOF : tHas(tent(65, "A"), 65) =>* true .
+*** obligation 478: search
+search [1,1] in GBC-PROOF : goal(tHas(tent(65, "A"), 66) == false) =>* proved .
+*** obligation 478: narrowing
+vu-narrow [1,1] in GBC-PROOF : tHas(tent(65, "A"), 66) =>* false .
+*** obligation 479: search
+search [1,1] in GBC-PROOF : goal(tFind(parseTbl("41=A" + char(13) + char(10)), 65) == "A") =>* proved .
+*** obligation 479: narrowing
+vu-narrow [1,1] in GBC-PROOF : tFind(parseTbl("41=A" + char(13) + char(10)), 65) =>* "A" .
+*** obligation 480: search
+search [1,1] in GBC-PROOF : goal(romSizeKb(82) == 1152) =>* proved .
+*** obligation 480: narrowing
+vu-narrow [1,1] in GBC-PROOF : romSizeKb(82) =>* 1152 .
+*** obligation 481: search
+search [1,1] in GBC-PROOF : goal(romSizeKb(83) == 1280) =>* proved .
+*** obligation 481: narrowing
+vu-narrow [1,1] in GBC-PROOF : romSizeKb(83) =>* 1280 .
+*** obligation 482: search
+search [1,1] in GBC-PROOF : goal(romSizeKb(84) == 1536) =>* proved .
+*** obligation 482: narrowing
+vu-narrow [1,1] in GBC-PROOF : romSizeKb(84) =>* 1536 .
+*** obligation 483: search
+search [1,1] in GBC-PROOF : goal(scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) == true) =>* proved .
+*** obligation 483: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) =>* true .
+*** obligation 484: search
+search [1,1] in GBC-PROOF : goal(scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) == 2) =>* proved .
+*** obligation 484: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) =>* 2 .
+*** obligation 485: search
+search [1,1] in GBC-PROOF : goal(scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == false) =>* proved .
+*** obligation 485: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) =>* false .
+*** obligation 486: search
+search [1,1] in GBC-PROOF : goal(scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == 1) =>* proved .
+*** obligation 486: narrowing
+vu-narrow [1,1] in GBC-PROOF : scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) =>* 1 .
+*** obligation 487: search
+search [1,1] in GBC-PROOF : goal(insertStringAuto(textRom, 16, 99, gb("X"), p(0)) == textRom) =>* proved .
+*** obligation 487: narrowing
+vu-narrow [1,1] in GBC-PROOF : insertStringAuto(textRom, 16, 99, gb("X"), p(0)) =>* textRom .
+*** obligation 488: search
+search [1,1] in GBC-PROOF : goal(gfxFormatValid(profileGfxFmt) == true) =>* proved .
+*** obligation 488: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxFormatValid(profileGfxFmt) =>* true .
+*** obligation 489: search
+search [1,1] in GBC-PROOF : goal(gfxFormatValid(gfxPlanar(1, 8, 8, 1, 1)) == true) =>* proved .
+*** obligation 489: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxFormatValid(gfxPlanar(1, 8, 8, 1, 1)) =>* true .
+*** obligation 490: search
+search [1,1] in GBC-PROOF : goal(gfxPixelAt(parseHex("80 40 20 10 08 04 02 01"), gfxPlanar(1, 8, 8, 1, 1), 0, 0) == 1) =>* proved .
+*** obligation 490: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxPixelAt(parseHex("80 40 20 10 08 04 02 01"), gfxPlanar(1, 8, 8, 1, 1), 0, 0) =>* 1 .
+*** obligation 491: search
+search [1,1] in GBC-PROOF : goal(gfxPixelAt(parseHex("f0"), gfxPacked(4, 2, 1, 1), 0, 0) == 15) =>* proved .
+*** obligation 491: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxPixelAt(parseHex("f0"), gfxPacked(4, 2, 1, 1), 0, 0) =>* 15 .
+*** obligation 492: search
+search [1,1] in GBC-PROOF : goal(gfxTileBytes(profileGfxFmt) == 16) =>* proved .
+*** obligation 492: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxTileBytes(profileGfxFmt) =>* 16 .
+*** obligation 493: search
+search [1,1] in GBC-PROOF : goal(gfxPixels(gfxT2, profileGfxFmt, 0) == "01 00 00 00 00 00 00 00/00 01 00 00 00 00 00 00/00 00 01 00 00 00 00 00/00 00 00 01 00 00 00 00/00 00 00 00 01 00 00 00/00 00 00 00 00 01 00 00/00 00 00 00 00 00 01 00/00 00 00 00 00 00 00 01") =>* proved .
+*** obligation 493: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxPixels(gfxT2, profileGfxFmt, 0) =>* "01 00 00 00 00 00 00 00/00 01 00 00 00 00 00 00/00 00 01 00 00 00 00 00/00 00 00 01 00 00 00 00/00 00 00 00 01 00 00 00/00 00 00 00 00 01 00 00/00 00 00 00 00 00 01 00/00 00 00 00 00 00 00 01" .
+*** obligation 494: search
+search [1,1] in GBC-PROOF : goal(gfxLayoutCount(profileGfxLayout) == 1) =>* proved .
+*** obligation 494: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxLayoutCount(profileGfxLayout) =>* 1 .
+*** obligation 495: search
+search [1,1] in GBC-PROOF : goal(gfxLayoutAddress(profileGfxPtrRom, profileGfxLayout, 0) == dptrOk(16)) =>* proved .
+*** obligation 495: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxLayoutAddress(profileGfxPtrRom, profileGfxLayout, 0) =>* dptrOk(16) .
+*** obligation 496: search
+search [1,1] in GBC-PROOF : goal(gfxLayoutTile(profileGfxPtrRom, profileGfxLayout, 0) == gfxT2) =>* proved .
+*** obligation 496: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxLayoutTile(profileGfxPtrRom, profileGfxLayout, 0) =>* gfxT2 .
+*** obligation 497: search
+search [1,1] in GBC-PROOF : goal(gfxLayoutAddress(bankedRom, gfxBankLayout(1, 16384, 1, profileGfxFmt), 0) == dptrOk(16384)) =>* proved .
+*** obligation 497: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxLayoutAddress(bankedRom, gfxBankLayout(1, 16384, 1, profileGfxFmt), 0) =>* dptrOk(16384) .
+*** obligation 498: search
+search [1,1] in GBC-PROOF : goal(gfxMapPixel(gfxT2, eps, p(0), p(32), profileGfxFmt, 1, 0, 0, 0) == 0) =>* proved .
+*** obligation 498: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxMapPixel(gfxT2, eps, p(0), p(32), profileGfxFmt, 1, 0, 0, 0) =>* 0 .
+*** obligation 499: search
+search [1,1] in GBC-PROOF : goal(gfxAttrPalette(165) == 5) =>* proved .
+*** obligation 499: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxAttrPalette(165) =>* 5 .
+*** obligation 500: search
+search [1,1] in GBC-PROOF : goal(gfxAttrBank(8) == 1) =>* proved .
+*** obligation 500: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxAttrBank(8) =>* 1 .
+*** obligation 501: search
+search [1,1] in GBC-PROOF : goal(gfxAttrXFlip(32) == true) =>* proved .
+*** obligation 501: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxAttrXFlip(32) =>* true .
+*** obligation 502: search
+search [1,1] in GBC-PROOF : goal(gfxAttrYFlip(64) == true) =>* proved .
+*** obligation 502: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxAttrYFlip(64) =>* true .
+*** obligation 503: search
+search [1,1] in GBC-PROOF : goal(gfxAttrPriority(128) == true) =>* proved .
+*** obligation 503: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxAttrPriority(128) =>* true .
+*** obligation 504: search
+search [1,1] in GBC-PROOF : goal(gfxColor555(profileGfxPalette, 4, 0, 0) == 32767) =>* proved .
+*** obligation 504: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxColor555(profileGfxPalette, 4, 0, 0) =>* 32767 .
+*** obligation 505: search
+search [1,1] in GBC-PROOF : goal(gfxMapMetaTsv(gfxProfileMap(profileGfxProfile)) == "bg\t0x00000004\t0x00000005\t1\t1\t1\t1\n") =>* proved .
+*** obligation 505: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxMapMetaTsv(gfxProfileMap(profileGfxProfile)) =>* "bg\t0x00000004\t0x00000005\t1\t1\t1\t1\n" .
+*** obligation 506: search
+search [1,1] in GBC-PROOF : goal(gfxProfileName(profileGfxProfile) == "fixture-gfx") =>* proved .
+*** obligation 506: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxProfileName(profileGfxProfile) =>* "fixture-gfx" .
+*** obligation 507: search
+search [1,1] in GBC-PROOF : goal(gfxImageWidth(gfxLayoutImage(profileGfxPtrRom, profileGfxLayout, 1, profileGfxPalette, 2)) == 16) =>* proved .
+*** obligation 507: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxImageWidth(gfxLayoutImage(profileGfxPtrRom, profileGfxLayout, 1, profileGfxPalette, 2)) =>* 16 .
+*** obligation 508: search
+search [1,1] in GBC-PROOF : goal(gfxImageHeight(gfxLayoutImage(profileGfxPtrRom, profileGfxLayout, 1, profileGfxPalette, 2)) == 16) =>* proved .
+*** obligation 508: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxImageHeight(gfxLayoutImage(profileGfxPtrRom, profileGfxLayout, 1, profileGfxPalette, 2)) =>* 16 .
+*** obligation 509: search
+search [1,1] in GBC-PROOF : goal(gfxImagePixel(gfxLayoutImage(profileGfxPtrRom, profileGfxLayout, 1, profileGfxPalette, 2), 0, 0) == 1) =>* proved .
+*** obligation 509: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxImagePixel(gfxLayoutImage(profileGfxPtrRom, profileGfxLayout, 1, profileGfxPalette, 2), 0, 0) =>* 1 .
+*** obligation 510: search
+search [1,1] in GBC-PROOF : goal(gfxSpriteHitAt(parseHex("10 08 00 00"), 1, profileGfxFmt, 0, 0) == gfxSpriteHit(0, 0, 0)) =>* proved .
+*** obligation 510: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxSpriteHitAt(parseHex("10 08 00 00"), 1, profileGfxFmt, 0, 0) =>* gfxSpriteHit(0, 0, 0) .
+*** obligation 511: search
+search [1,1] in GBC-PROOF : goal(gfxImagePixel(gfxSpritesImage(gfxT2, eps, parseHex("10 08 00 00"), 1, profileGfxFmt, 1, 1, profileGfxPalette, 1), 0, 0) == 1) =>* proved .
+*** obligation 511: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxImagePixel(gfxSpritesImage(gfxT2, eps, parseHex("10 08 00 00"), 1, profileGfxFmt, 1, 1, profileGfxPalette, 1), 0, 0) =>* 1 .
+*** obligation 512: search
+search [1,1] in GBC-PROOF : goal(gfxAdler(gfxRgbRows(gfxBlockImage(gfxT2, profileGfxFmt, 1, 1, profileGfxPalette, 1))) == 1660397401) =>* proved .
+*** obligation 512: narrowing
+vu-narrow [1,1] in GBC-PROOF : gfxAdler(gfxRgbRows(gfxBlockImage(gfxT2, profileGfxFmt, 1, 1, profileGfxPalette, 1))) =>* 1660397401 .
+*** obligation 513: search
+search [1,1] in GBC-PROOF : goal(startsWith(gfxPng(gfxBlockImage(gfxT2, profileGfxFmt, 1, 1, profileGfxPalette, 1)), parseHex("89 50 4e 47 0d 0a 1a 0a")) == true) =>* proved .
+*** obligation 513: narrowing
+vu-narrow [1,1] in GBC-PROOF : startsWith(gfxPng(gfxBlockImage(gfxT2, profileGfxFmt, 1, 1, profileGfxPalette, 1)), parseHex("89 50 4e 47 0d 0a 1a 0a")) =>* true .
+*** obligation 514: search
+search [1,1] in GBC-PROOF : goal(dump(gfxDecompress(gfxCompRaw, gfxT2, 16)) == dump(gfxT2)) =>* proved .
+*** obligation 514: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(gfxDecompress(gfxCompRaw, gfxT2, 16)) =>* dump(gfxT2) .
+*** obligation 515: search
+search [1,1] in GBC-PROOF : goal(dump(gfxDecompress(gfxCompRle8(255), parseHex("03 aa 02 bb ff"), 5)) == "aa aa aa bb bb") =>* proved .
+*** obligation 515: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(gfxDecompress(gfxCompRle8(255), parseHex("03 aa 02 bb ff"), 5)) =>* "aa aa aa bb bb" .
+*** obligation 516: search
+search [1,1] in GBC-PROOF : goal(dump(gfxDecompress(gfxCompLzss, parseHex("0f 41 42 43 00 00"), 3)) == "41 42 43") =>* proved .
+*** obligation 516: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(gfxDecompress(gfxCompLzss, parseHex("0f 41 42 43 00 00"), 3)) =>* "41 42 43" .
+*** obligation 517: search
+search [1,1] in GBC-PROOF : goal(msOperands(msWave(243, 4)) == 4) =>* proved .
+*** obligation 517: narrowing
+vu-narrow [1,1] in GBC-PROOF : msOperands(msWave(243, 4)) =>* 4 .
+*** obligation 518: search
+search [1,1] in GBC-PROOF : goal(msMatch(profileMusicRom, 0, msNote(128, 131, 128)) == true) =>* proved .
+*** obligation 518: narrowing
+vu-narrow [1,1] in GBC-PROOF : msMatch(profileMusicRom, 0, msNote(128, 131, 128)) =>* true .
+*** obligation 519: search
+search [1,1] in GBC-PROOF : goal(meValue(meWave(parseHex("01 02 03 04"))) == "01 02 03 04") =>* proved .
+*** obligation 519: narrowing
+vu-narrow [1,1] in GBC-PROOF : meValue(meWave(parseHex("01 02 03 04"))) =>* "01 02 03 04" .
+*** obligation 520: search
+search [1,1] in GBC-PROOF : goal(mEventText(mDecode(profileMusicRom, 0, 64, profileMusicStream)) == "0x00000000 [1] NOTE=C0(0)\n0x00000001 [2] INSTRUMENT=3\n0x00000003 [2] WAIT=5\n0x00000005 [3] TEMPO=600\n0x00000008 [5] WAVE=01 02 03 04\n0x0000000d [2] NOISE=07\n0x0000000f [3] JUMP=0x00000010\n0x00000012 [1] END\n") =>* proved .
+*** obligation 520: narrowing
+vu-narrow [1,1] in GBC-PROOF : mEventText(mDecode(profileMusicRom, 0, 64, profileMusicStream)) =>* "0x00000000 [1] NOTE=C0(0)\n0x00000001 [2] INSTRUMENT=3\n0x00000003 [2] WAIT=5\n0x00000005 [3] TEMPO=600\n0x00000008 [5] WAVE=01 02 03 04\n0x0000000d [2] NOISE=07\n0x0000000f [3] JUMP=0x00000010\n0x00000012 [1] END\n" .
+*** obligation 521: search
+search [1,1] in GBC-PROOF : goal(mRowTsv(mRows(mDecode(profileMusicRom, 0, 64, profileMusicStream), 0, 2)) == "0\t2\t0x00000000\t1\tNOTE\tC0(0)\n0\t2\t0x00000001\t2\tINSTRUMENT\t3\n0\t2\t0x00000003\t2\tWAIT\t5\n5\t2\t0x00000005\t3\tTEMPO\t600\n5\t2\t0x00000008\t5\tWAVE\t01 02 03 04\n5\t2\t0x0000000d\t2\tNOISE\t07\n5\t2\t0x0000000f\t3\tJUMP\t0x00000010\n5\t2\t0x00000012\t1\tEND\t\n") =>* proved .
+*** obligation 521: narrowing
+vu-narrow [1,1] in GBC-PROOF : mRowTsv(mRows(mDecode(profileMusicRom, 0, 64, profileMusicStream), 0, 2)) =>* "0\t2\t0x00000000\t1\tNOTE\tC0(0)\n0\t2\t0x00000001\t2\tINSTRUMENT\t3\n0\t2\t0x00000003\t2\tWAIT\t5\n5\t2\t0x00000005\t3\tTEMPO\t600\n5\t2\t0x00000008\t5\tWAVE\t01 02 03 04\n5\t2\t0x0000000d\t2\tNOISE\t07\n5\t2\t0x0000000f\t3\tJUMP\t0x00000010\n5\t2\t0x00000012\t1\tEND\t\n" .
+*** obligation 522: search
+search [1,1] in GBC-PROOF : goal(musicChannelPointer(profileSongRom, 0, msong(1, 0, dptrAbsLE(2)), 0) == dptrOk(20)) =>* proved .
+*** obligation 522: narrowing
+vu-narrow [1,1] in GBC-PROOF : musicChannelPointer(profileSongRom, 0, msong(1, 0, dptrAbsLE(2)), 0) =>* dptrOk(20) .
+*** obligation 523: search
+search [1,1] in GBC-PROOF : goal(musicOrderValue(parseHex("34 12 78 56"), morderLinear(0, 2, 2, mle), 1) == 22136) =>* proved .
+*** obligation 523: narrowing
+vu-narrow [1,1] in GBC-PROOF : musicOrderValue(parseHex("34 12 78 56"), morderLinear(0, 2, 2, mle), 1) =>* 22136 .
+*** obligation 524: search
+search [1,1] in GBC-PROOF : goal(musicPatternAddress(parseHex("00 00 00 00"), mpatternLinear(256, 2, 16), 1) == dptrOk(272)) =>* proved .
+*** obligation 524: narrowing
+vu-narrow [1,1] in GBC-PROOF : musicPatternAddress(parseHex("00 00 00 00"), mpatternLinear(256, 2, 16), 1) =>* dptrOk(272) .
+*** obligation 525: search
+search [1,1] in GBC-PROOF : goal(minstrumentBytes(parseHex("aa bb cc dd"), minstrumentLinear(0, 2, 2), 1) == parseHex("cc dd")) =>* proved .
+*** obligation 525: narrowing
+vu-narrow [1,1] in GBC-PROOF : minstrumentBytes(parseHex("aa bb cc dd"), minstrumentLinear(0, 2, 2), 1) =>* parseHex("cc dd") .
+*** obligation 526: search
+search [1,1] in GBC-PROOF : goal(mwaveBytes(parseHex("01 02 03 04"), mwaveTable(0, 1, 4), 0) == parseHex("01 02 03 04")) =>* proved .
+*** obligation 526: narrowing
+vu-narrow [1,1] in GBC-PROOF : mwaveBytes(parseHex("01 02 03 04"), mwaveTable(0, 1, 4), 0) =>* parseHex("01 02 03 04") .
+*** obligation 527: search
+search [1,1] in GBC-PROOF : goal(mnoiseValue(parseHex("34 12"), mnoiseTable(0, 1, 2, mle), 0) == 4660) =>* proved .
+*** obligation 527: narrowing
+vu-narrow [1,1] in GBC-PROOF : mnoiseValue(parseHex("34 12"), mnoiseTable(0, 1, 2, mle), 0) =>* 4660 .
+*** obligation 528: search
+search [1,1] in GBC-PROOF : goal(musicProfileName(gameFreakProfile(profileMusicStream, msong(1,0,dptrAbsLE(2)), morderLinear(0,0,1,mle), mpatternLinear(0,0,1), minstrumentLinear(0,0,1), mwaveTable(0,0,1), mnoiseTable(0,0,1,mle), mcompRaw)) == "game-freak-gen-i-ii") =>* proved .
+*** obligation 528: narrowing
+vu-narrow [1,1] in GBC-PROOF : musicProfileName(gameFreakProfile(profileMusicStream, msong(1,0,dptrAbsLE(2)), morderLinear(0,0,1,mle), mpatternLinear(0,0,1), minstrumentLinear(0,0,1), mwaveTable(0,0,1), mnoiseTable(0,0,1,mle), mcompRaw)) =>* "game-freak-gen-i-ii" .
+*** obligation 529: search
+search [1,1] in GBC-PROOF : goal(musicProfileName(ugeProfile(profileMusicStream, msong(1,0,dptrAbsLE(2)), morderLinear(0,0,1,mle), mpatternLinear(0,0,1), minstrumentLinear(0,0,1), mwaveTable(0,0,1), mnoiseTable(0,0,1,mle), mcompRaw)) == "hUGEDriver-UGE") =>* proved .
+*** obligation 529: narrowing
+vu-narrow [1,1] in GBC-PROOF : musicProfileName(ugeProfile(profileMusicStream, msong(1,0,dptrAbsLE(2)), morderLinear(0,0,1,mle), mpatternLinear(0,0,1), minstrumentLinear(0,0,1), mwaveTable(0,0,1), mnoiseTable(0,0,1,mle), mcompRaw)) =>* "hUGEDriver-UGE" .
+*** obligation 530: search
+search [1,1] in GBC-PROOF : goal(dump(musicDecompress(mcompRaw, profileMusicRom, 3)) == "80 f1 03") =>* proved .
+*** obligation 530: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(musicDecompress(mcompRaw, profileMusicRom, 3)) =>* "80 f1 03" .
+*** obligation 531: search
+search [1,1] in GBC-PROOF : goal(dump(musicDecompress(mcompRle8(255), parseHex("03 aa 02 bb ff"), 5)) == "aa aa aa bb bb") =>* proved .
+*** obligation 531: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(musicDecompress(mcompRle8(255), parseHex("03 aa 02 bb ff"), 5)) =>* "aa aa aa bb bb" .
+*** obligation 532: search
+search [1,1] in GBC-PROOF : goal(dump(musicDecompress(mcompLzss, parseHex("0f 41 42 43 00 00"), 3)) == "41 42 43") =>* proved .
+*** obligation 532: narrowing
+vu-narrow [1,1] in GBC-PROOF : dump(musicDecompress(mcompLzss, parseHex("0f 41 42 43 00 00"), 3)) =>* "41 42 43" .
+*** obligation 533: search
+search [1,1] in GBC-PROOF : goal(mEventText(mTrace(parseHex("e1 06 00 80 ff 00 81 f2"), 0, 20,
+  mstream("trace", mle, 20,
+    msCall(225, dptrAbsLE(2)) mss msNote(128, 131, 128) mss
+    msEnd(255) mss msReturn(242)))) == "0x00000000 [3] CALL=0x00000006\n0x00000006 [1] NOTE=C#0(1)\n0x00000007 [1] RETURN\n0x00000003 [1] NOTE=C0(0)\n0x00000004 [1] END\n") =>* proved .
+*** obligation 533: narrowing
+vu-narrow [1,1] in GBC-PROOF : mEventText(mTrace(parseHex("e1 06 00 80 ff 00 81 f2"), 0, 20,
+  mstream("trace", mle, 20,
+    msCall(225, dptrAbsLE(2)) mss msNote(128, 131, 128) mss
+    msEnd(255) mss msReturn(242)))) =>* "0x00000000 [3] CALL=0x00000006\n0x00000006 [1] NOTE=C#0(1)\n0x00000007 [1] RETURN\n0x00000003 [1] NOTE=C0(0)\n0x00000004 [1] END\n" .
+*** obligation 534: search
+search [1,1] in GBC-PROOF : goal(mEventText(mTrace(parseHex("80 81 e3 02 00 00 ff"), 0, 40,
+  mstream("loop", mle, 40,
+    msNote(128, 131, 128) mss msLoop(227, 1, mle, dptrAbsLE(2)) mss
+    msEnd(255)))) == "0x00000000 [1] NOTE=C0(0)\n0x00000001 [1] NOTE=C#0(1)\n0x00000002 [4] LOOP=2@0x00000000\n0x00000000 [1] NOTE=C0(0)\n0x00000001 [1] NOTE=C#0(1)\n0x00000000 [1] NOTE=C0(0)\n0x00000001 [1] NOTE=C#0(1)\n0x00000006 [1] END\n") =>* proved .
+*** obligation 534: narrowing
+vu-narrow [1,1] in GBC-PROOF : mEventText(mTrace(parseHex("80 81 e3 02 00 00 ff"), 0, 40,
+  mstream("loop", mle, 40,
+    msNote(128, 131, 128) mss msLoop(227, 1, mle, dptrAbsLE(2)) mss
+    msEnd(255)))) =>* "0x00000000 [1] NOTE=C0(0)\n0x00000001 [1] NOTE=C#0(1)\n0x00000002 [4] LOOP=2@0x00000000\n0x00000000 [1] NOTE=C0(0)\n0x00000001 [1] NOTE=C#0(1)\n0x00000000 [1] NOTE=C0(0)\n0x00000001 [1] NOTE=C#0(1)\n0x00000006 [1] END\n" .

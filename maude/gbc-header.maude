@@ -162,6 +162,8 @@ fmod GBC-HEADER is
   eq mbcName(28) = "MBC5+RUMBLE" .
   eq mbcName(29) = "MBC5+RUMBLE+RAM" .
   eq mbcName(30) = "MBC5+RUMBLE+RAM+BATTERY" .
+  eq mbcName(32) = "MBC6" .
+  eq mbcName(34) = "MBC7+SENSOR+RUMBLE+RAM+BATTERY" .
   eq mbcName(252) = "POCKET CAMERA" .
   eq mbcName(253) = "BANDAI TAMA5" .
   eq mbcName(254) = "HuC3" .

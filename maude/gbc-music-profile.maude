@@ -1,0 +1,709 @@
+******************************************************************************
+***
+***  GBC TOOLKIT -- gbc-music-profile.maude
+***
+***  Профильный binary tracker toolkit для Game Boy / Game Boy Color.
+***
+***  В GB/GBC нет единого binary music format. Этот модуль намеренно не
+***  пытается угадать engine по байтам ROM: вызывающая сторона задаёт
+***  stream command table, pointer/layout rules and compression profile.
+***
+***  Слой разделяет:
+***    * physical ROM storage: song/channel/order/pattern/pointer layouts;
+***    * semantic events: notes, waits, tempo, instruments, effects,
+***      wave/noise data and control-flow commands;
+***    * text rows: physical address + encoded byte length + event;
+***    * control-flow tracing: optional explicit budget for jumps/calls/loops;
+***    * compression: raw, pair-RLE and a configurable LZSS convention.
+***
+***  Named constructors gameFreakProfile / ugeProfile / carillonProfile are
+***  labels for separate engine profiles. They accept all binary descriptors;
+***  no constructor is a universal detector and no opcode table is silently
+***  shared between engines.
+***
+******************************************************************************
+
+load gbc-music.maude .
+load gbc-dump.maude .
+
+fmod GBC-MUSIC-PROFILE is
+  protecting GBC-MUSIC .
+  protecting GBC-DUMP .
+
+  sort MEndian MSpec MSpecs MStream MProfile .
+  sort MEvent MEvents MRow MRows .
+  sort MFlowStack MCompression .
+  sort MSongLayout MOrderLayout MPatternLayout MInstrumentLayout .
+  sort MWaveLayout MNoiseLayout MRegion .
+
+  ops mle mbe : -> MEndian [ctor] .
+
+  *** ==================================================================
+  *** 1. Explicit stream command specifications
+  *** ==================================================================
+  op msNil : -> MSpecs [ctor] .
+  op _mss_ : MSpecs MSpecs -> MSpecs [ctor assoc id: msNil prec 43] .
+  subsort MSpec < MSpecs .
+
+  op msNoSpec : -> MSpec [ctor] .
+  op msEnd : Nat -> MSpec [ctor] .
+  op msNote : Nat Nat Nat -> MSpec [ctor] .
+  *** low-opcode high-opcode note-base; note = opcode - note-base
+
+  op msRest : Nat Nat MEndian -> MSpec [ctor] .
+  op msWait : Nat Nat MEndian -> MSpec [ctor] .
+  op msTempo : Nat Nat MEndian -> MSpec [ctor] .
+  op msInstrument : Nat Nat MEndian -> MSpec [ctor] .
+  op msWave : Nat Nat -> MSpec [ctor] .
+  op msNoise : Nat Nat MEndian -> MSpec [ctor] .
+  op msEffect : Nat Nat String MEndian -> MSpec [ctor] .
+  op msFlag : Nat String -> MSpec [ctor] .
+
+  *** The pointer starts immediately after the opcode.  It is resolved by
+  *** the existing physical DPointer schemes (absolute/base/bank/split).
+  op msJump : Nat DPointer -> MSpec [ctor] .
+  op msCall : Nat DPointer -> MSpec [ctor] .
+  op msReturn : Nat -> MSpec [ctor] .
+  *** opcode, repeat-count width/endian, target pointer scheme
+  op msLoop : Nat Nat MEndian DPointer -> MSpec [ctor] .
+
+  vars Op Low High Base Width Count N K Addr Start Header Index : Nat .
+  vars Limit Budget Time Channel Ticks Target Remaining LoopPC After ReturnPC : Nat .
+  vars Distance Flags Bits Byte Terminator Encoded Decoded ResultN : Nat .
+  vars Stride Offset Length : Nat .
+  vars Tag Name : String .
+  vars Endian : MEndian .
+  vars PtrScheme : DPointer .
+  vars ROM S Input Out : GBStr .
+  vars PC : Nat .
+  vars Spec RestSpec : MSpec .
+  vars Specs RestSpecs : MSpecs .
+  vars Event : MEvent .
+  vars Rest : MEvents .
+  var RowRest : MRows .
+  vars Stream : MStream .
+  vars Stack RestStack : MFlowStack .
+  vars Result : DPtrResult .
+  vars Profile : MProfile .
+  vars SongLayout : MSongLayout .
+  vars OrderLayout : MOrderLayout .
+  vars PatternLayout : MPatternLayout .
+  vars InstrumentLayout : MInstrumentLayout .
+  vars WaveLayout : MWaveLayout .
+  vars NoiseLayout : MNoiseLayout .
+  vars Compression : MCompression .
+  var Song : MSongLayout .
+  var Order : MOrderLayout .
+  var Pattern : MPatternLayout .
+  var Instrument : MInstrumentLayout .
+  var Wave : MWaveLayout .
+  var Noise : MNoiseLayout .
+
+  op msOperands : MSpec -> Nat .
+  eq msOperands(msNoSpec) = 0 .
+  eq msOperands(msEnd(Op)) = 0 .
+  eq msOperands(msNote(Low, High, Base)) = 0 .
+  eq msOperands(msRest(Op, Width, Endian)) = Width .
+  eq msOperands(msWait(Op, Width, Endian)) = Width .
+  eq msOperands(msTempo(Op, Width, Endian)) = Width .
+  eq msOperands(msInstrument(Op, Width, Endian)) = Width .
+  eq msOperands(msWave(Op, Width)) = Width .
+  eq msOperands(msNoise(Op, Width, Endian)) = Width .
+  eq msOperands(msEffect(Op, Width, Tag, Endian)) = Width .
+  eq msOperands(msFlag(Op, Tag)) = 0 .
+  eq msOperands(msJump(Op, PtrScheme)) = dPtrWidth(PtrScheme) .
+  eq msOperands(msCall(Op, PtrScheme)) = dPtrWidth(PtrScheme) .
+  eq msOperands(msReturn(Op)) = 0 .
+  eq msOperands(msLoop(Op, Width, Endian, PtrScheme)) =
+     Width + dPtrWidth(PtrScheme) .
+
+  op msStops : MSpec -> Bool .
+  eq msStops(msEnd(Op)) = true .
+  eq msStops(msReturn(Op)) = true .
+  eq msStops(Spec) = false [owise] .
+
+  op msMatch : GBStr Nat MSpec -> Bool .
+  eq msMatch(ROM, PC, msNoSpec) = false .
+  ceq msMatch(ROM, PC, msNote(Low, High, Base)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) >= Low /\ at(ROM, PC) <= High .
+  ceq msMatch(ROM, PC, msEnd(Op)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op .
+  ceq msMatch(ROM, PC, msFlag(Op, Tag)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op .
+  ceq msMatch(ROM, PC, msReturn(Op)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op .
+  ceq msMatch(ROM, PC, msRest(Op, Width, Endian)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msWait(Op, Width, Endian)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msTempo(Op, Width, Endian)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msInstrument(Op, Width, Endian)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msWave(Op, Width)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msNoise(Op, Width, Endian)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msEffect(Op, Width, Tag, Endian)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msJump(Op, PtrScheme)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        dWidthValid(dPtrWidth(PtrScheme)) /\
+        PC + 1 + dPtrWidth(PtrScheme) <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msCall(Op, PtrScheme)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        dWidthValid(dPtrWidth(PtrScheme)) /\
+        PC + 1 + dPtrWidth(PtrScheme) <= gbLen(ROM) .
+  ceq msMatch(ROM, PC, msLoop(Op, Width, Endian, PtrScheme)) = true
+     if PC < gbLen(ROM) /\ at(ROM, PC) == Op /\
+        PC + 1 + Width + dPtrWidth(PtrScheme) <= gbLen(ROM) .
+  eq msMatch(ROM, PC, Spec) = false [owise] .
+
+  *** First matching command wins. Profiles can therefore place a special
+  *** command before a broad note range when an engine needs that precedence.
+  op msFind : GBStr Nat MSpecs -> MSpec .
+  eq msFind(ROM, PC, msNil) = msNoSpec .
+  eq msFind(ROM, PC, Spec mss RestSpecs) =
+     if msMatch(ROM, PC, Spec) then Spec else msFind(ROM, PC, RestSpecs) fi .
+
+  *** ==================================================================
+  *** 2. Stream/profile records
+  *** ==================================================================
+  op mstream : String MEndian Nat MSpecs -> MStream [ctor] .
+  op mstreamName : MStream -> String .
+  op mstreamEndian : MStream -> MEndian .
+  op mstreamLimit : MStream -> Nat .
+  op mstreamSpecs : MStream -> MSpecs .
+  eq mstreamName(mstream(Tag, Endian, Count, Specs)) = Tag .
+  eq mstreamEndian(mstream(Tag, Endian, Count, Specs)) = Endian .
+  eq mstreamLimit(mstream(Tag, Endian, Count, Specs)) = Count .
+  eq mstreamSpecs(mstream(Tag, Endian, Count, Specs)) = Specs .
+
+  *** ==================================================================
+  *** 3. Semantic events and physical/encoded records
+  *** ==================================================================
+  op meEnd : -> MEvent [ctor] .
+  op meNote : Nat -> MEvent [ctor] .
+  op meRest : Nat -> MEvent [ctor] .
+  op meWait : Nat -> MEvent [ctor] .
+  op meTempo : Nat -> MEvent [ctor] .
+  op meInstrument : Nat -> MEvent [ctor] .
+  op meWave : GBStr -> MEvent [ctor] .
+  op meNoise : Nat -> MEvent [ctor] .
+  op meEffect : String Nat -> MEvent [ctor] .
+  op meFlag : String -> MEvent [ctor] .
+  op meJump : DPtrResult -> MEvent [ctor] .
+  op meCall : DPtrResult -> MEvent [ctor] .
+  op meReturn : -> MEvent [ctor] .
+  op meLoop : Nat DPtrResult -> MEvent [ctor] .
+  op meRaw : Nat -> MEvent [ctor] .
+
+  op meNil : -> MEvents [ctor] .
+  op mrec : Nat Nat MEvent -> MEvents [ctor] .
+  op _mecat_ : MEvents MEvents -> MEvents [ctor assoc id: meNil prec 43] .
+
+  op meName : MEvent -> String .
+  eq meName(meEnd) = "END" .
+  eq meName(meNote(N)) = "NOTE" .
+  eq meName(meRest(N)) = "REST" .
+  eq meName(meWait(N)) = "WAIT" .
+  eq meName(meTempo(N)) = "TEMPO" .
+  eq meName(meInstrument(N)) = "INSTRUMENT" .
+  eq meName(meWave(S)) = "WAVE" .
+  eq meName(meNoise(N)) = "NOISE" .
+  eq meName(meEffect(Tag, N)) = Tag .
+  eq meName(meFlag(Tag)) = Tag .
+  eq meName(meJump(Result)) = "JUMP" .
+  eq meName(meCall(Result)) = "CALL" .
+  eq meName(meReturn) = "RETURN" .
+  eq meName(meLoop(N, Result)) = "LOOP" .
+  eq meName(meRaw(N)) = "RAW" .
+
+  op meValue : MEvent -> String .
+  eq meValue(meEnd) = "" .
+  eq meValue(meNote(N)) = noteName(N) + "(" + string(N, 10) + ")" .
+  eq meValue(meRest(N)) = string(N, 10) .
+  eq meValue(meWait(N)) = string(N, 10) .
+  eq meValue(meTempo(N)) = string(N, 10) .
+  eq meValue(meInstrument(N)) = string(N, 10) .
+  eq meValue(meWave(S)) = dump(S) .
+  eq meValue(meNoise(N)) = hex(N) .
+  eq meValue(meEffect(Tag, N)) = string(N, 10) .
+  eq meValue(meFlag(Tag)) = "" .
+  eq meValue(meJump(dptrOk(N))) = "0x" + hex8(N) .
+  eq meValue(meJump(dptrBad)) = "<INVALID>" .
+  eq meValue(meCall(dptrOk(N))) = "0x" + hex8(N) .
+  eq meValue(meCall(dptrBad)) = "<INVALID>" .
+  eq meValue(meReturn) = "" .
+  eq meValue(meLoop(N, dptrOk(K))) = string(N, 10) + "@0x" + hex8(K) .
+  eq meValue(meLoop(N, dptrBad)) = string(N, 10) + "@<INVALID>" .
+  eq meValue(meRaw(N)) = hex(N) .
+
+  op mEventHeader : -> String .
+  eq mEventHeader = "address" + char(9) + "length" + char(9) +
+                    "event" + char(9) + "value" + char(10) .
+  op mEventTsv : MEvents -> String .
+  eq mEventTsv(meNil) = "" .
+  eq mEventTsv(mrec(Addr, Count, Event) mecat Rest) =
+     "0x" + hex8(Addr) + char(9) + string(Count, 10) + char(9) +
+     meName(Event) + char(9) + tsvEscape(meValue(Event)) + char(10) +
+     mEventTsv(Rest) .
+
+  op mEventText : MEvents -> String .
+  eq mEventText(meNil) = "" .
+  eq mEventText(mrec(Addr, Count, Event) mecat Rest) =
+     "0x" + hex8(Addr) + " [" + string(Count, 10) + "] " +
+     meName(Event) +
+     (if length(meValue(Event)) == 0 then "" else "=" + meValue(Event) fi) +
+     "\n" + mEventText(Rest) .
+
+  *** ==================================================================
+  *** 4. Configurable operand reading and linear event decoding
+  *** ==================================================================
+  op mNumAt : GBStr Nat Nat MEndian -> Nat .
+  eq mNumAt(ROM, PC, 0, Endian) = 0 .
+  eq mNumAt(ROM, PC, 1, Endian) = at(ROM, PC) .
+  eq mNumAt(ROM, PC, 2, mle) = rdLE16(ROM, PC) .
+  eq mNumAt(ROM, PC, 2, mbe) = rdBE16(ROM, PC) .
+  eq mNumAt(ROM, PC, 4, mle) = rdLE32(ROM, PC) .
+  eq mNumAt(ROM, PC, 4, mbe) = rdBE32(ROM, PC) .
+  eq mNumAt(ROM, PC, Count, mle) = dNumLE(slice(ROM, PC, Count), Count) [owise] .
+  eq mNumAt(ROM, PC, Count, mbe) = dNumBE(slice(ROM, PC, Count), Count) [owise] .
+
+  op mBytesAt : GBStr Nat Nat -> GBStr .
+  eq mBytesAt(ROM, PC, Count) = slice(ROM, PC, Count) .
+
+  op mEventOf : GBStr Nat MSpec -> MEvent .
+  eq mEventOf(ROM, PC, msEnd(Op)) = meEnd .
+  eq mEventOf(ROM, PC, msNote(Low, High, Base)) =
+     meNote(sd(at(ROM, PC), Base)) .
+  eq mEventOf(ROM, PC, msRest(Op, Width, Endian)) =
+     meRest(mNumAt(ROM, PC + 1, Width, Endian)) .
+  eq mEventOf(ROM, PC, msWait(Op, Width, Endian)) =
+     meWait(mNumAt(ROM, PC + 1, Width, Endian)) .
+  eq mEventOf(ROM, PC, msTempo(Op, Width, Endian)) =
+     meTempo(mNumAt(ROM, PC + 1, Width, Endian)) .
+  eq mEventOf(ROM, PC, msInstrument(Op, Width, Endian)) =
+     meInstrument(mNumAt(ROM, PC + 1, Width, Endian)) .
+  eq mEventOf(ROM, PC, msWave(Op, Width)) =
+     meWave(mBytesAt(ROM, PC + 1, Width)) .
+  eq mEventOf(ROM, PC, msNoise(Op, Width, Endian)) =
+     meNoise(mNumAt(ROM, PC + 1, Width, Endian)) .
+  eq mEventOf(ROM, PC, msEffect(Op, Width, Tag, Endian)) =
+     meEffect(Tag, mNumAt(ROM, PC + 1, Width, Endian)) .
+  eq mEventOf(ROM, PC, msFlag(Op, Tag)) = meFlag(Tag) .
+  eq mEventOf(ROM, PC, msJump(Op, PtrScheme)) =
+     meJump(dPtrResolve(ROM, PC + 1, PtrScheme)) .
+  eq mEventOf(ROM, PC, msCall(Op, PtrScheme)) =
+     meCall(dPtrResolve(ROM, PC + 1, PtrScheme)) .
+  eq mEventOf(ROM, PC, msReturn(Op)) = meReturn .
+  eq mEventOf(ROM, PC, msLoop(Op, Width, Endian, PtrScheme)) =
+     meLoop(mNumAt(ROM, PC + 1, Width, Endian),
+            dPtrResolve(ROM, PC + 1 + Width, PtrScheme)) .
+  eq mEventOf(ROM, PC, msNoSpec) = meRaw(at(ROM, PC)) .
+
+  op mDecodeStep : GBStr Nat Nat MStream MSpec -> MEvents .
+  eq mDecodeStep(ROM, PC, Limit, Stream, msNoSpec) =
+     mrec(PC, 1, meRaw(at(ROM, PC))) mecat
+     (if Limit <= 1 then meNil
+      else mDecode(ROM, PC + 1, sd(Limit, 1), Stream) fi) .
+  ceq mDecodeStep(ROM, PC, Limit, Stream, Spec) =
+     mrec(PC, 1, meRaw(at(ROM, PC))) mecat
+     (if Limit <= 1 then meNil
+      else mDecode(ROM, PC + 1, sd(Limit, 1), Stream) fi)
+     if Limit < 1 + msOperands(Spec) .
+  eq mDecodeStep(ROM, PC, Limit, Stream, Spec) =
+     mrec(PC, 1 + msOperands(Spec), mEventOf(ROM, PC, Spec)) mecat
+     (if msStops(Spec) or Limit <= 1 + msOperands(Spec) then meNil
+      else mDecode(ROM, PC + 1 + msOperands(Spec),
+                   sd(Limit, 1 + msOperands(Spec)), Stream) fi)
+     [owise] .
+
+  op mDecode : GBStr Nat Nat MStream -> MEvents .
+  eq mDecode(ROM, PC, 0, Stream) = meNil .
+  ceq mDecode(ROM, PC, Limit, Stream) = meNil
+     if PC >= gbLen(ROM) .
+  ceq mDecode(ROM, PC, Limit, Stream) =
+     mDecodeStep(ROM, PC, Limit, Stream,
+                 msFind(ROM, PC, mstreamSpecs(Stream)))
+     if PC < gbLen(ROM) /\ Limit > 0 .
+
+  op musicStreamDump : GBStr Nat MStream -> String .
+  eq musicStreamDump(ROM, Start, Stream) =
+     mEventHeader + mEventTsv(mDecode(ROM, Start, mstreamLimit(Stream), Stream)) .
+
+  op musicStreamText : GBStr Nat MStream -> String .
+  eq musicStreamText(ROM, Start, Stream) =
+     mEventText(mDecode(ROM, Start, mstreamLimit(Stream), Stream)) .
+
+  *** ==================================================================
+  *** 5. Tracker rows: time/channel are semantic; address/length physical
+  *** ==================================================================
+  op mrow : Nat Nat Nat Nat MEvent -> MRow [ctor] .
+  op mrNil : -> MRows [ctor] .
+  op mrCons : MRow MRows -> MRows [ctor] .
+
+  op mRows : MEvents Nat Nat -> MRows .
+  eq mRows(meNil, Time, Channel) = mrNil .
+  eq mRows(mrec(Addr, Count, meWait(Ticks)) mecat Rest, Time, Channel) =
+     mrCons(mrow(Time, Channel, Addr, Count, meWait(Ticks)),
+     mRows(Rest, Time + Ticks, Channel)) .
+  eq mRows(mrec(Addr, Count, meRest(Ticks)) mecat Rest, Time, Channel) =
+     mrCons(mrow(Time, Channel, Addr, Count, meRest(Ticks)),
+     mRows(Rest, Time + Ticks, Channel)) .
+  eq mRows(mrec(Addr, Count, Event) mecat Rest, Time, Channel) =
+     mrCons(mrow(Time, Channel, Addr, Count, Event), mRows(Rest, Time, Channel)) [owise] .
+
+  op mRowHeader : -> String .
+  eq mRowHeader = "time" + char(9) + "channel" + char(9) +
+                  "address" + char(9) + "length" + char(9) +
+                  "event" + char(9) + "value" + char(10) .
+  op mRowTsv : MRows -> String .
+  eq mRowTsv(mrNil) = "" .
+  eq mRowTsv(mrCons(mrow(Time, Channel, Addr, Count, Event), RowRest)) =
+     string(Time, 10) + char(9) + string(Channel, 10) + char(9) +
+     "0x" + hex8(Addr) + char(9) + string(Count, 10) + char(9) +
+     meName(Event) + char(9) + tsvEscape(meValue(Event)) + char(10) +
+     mRowTsv(RowRest) .
+
+  op musicTrackerDump : GBStr Nat Nat MStream -> String .
+  eq musicTrackerDump(ROM, Start, Channel, Stream) =
+     mRowHeader + mRowTsv(mRows(mDecode(ROM, Start, mstreamLimit(Stream), Stream),
+                                0, Channel)) .
+
+  *** ==================================================================
+  *** 6. Optional control-flow trace with explicit budget
+  *** ==================================================================
+  op mfNil : -> MFlowStack [ctor] .
+  op mfCall : Nat MFlowStack -> MFlowStack [ctor] .
+  op mfLoop : Nat Nat Nat Nat MFlowStack -> MFlowStack [ctor] .
+
+  op mfAt : Nat MFlowStack -> Bool .
+  eq mfAt(PC, mfLoop(Target, Remaining, LoopPC, After, RestStack)) = PC == LoopPC .
+  eq mfAt(PC, Stack) = false [owise] .
+
+  op mTrace : GBStr Nat Nat MStream -> MEvents .
+  eq mTrace(ROM, Start, Budget, Stream) =
+     mTraceGo(ROM, Start, Budget, Stream, mfNil) .
+
+  op mTraceGo : GBStr Nat Nat MStream MFlowStack -> MEvents .
+  eq mTraceGo(ROM, PC, 0, Stream, Stack) = meNil .
+  ceq mTraceGo(ROM, PC, Budget, Stream, Stack) = meNil
+     if PC >= gbLen(ROM) .
+  ceq mTraceGo(ROM, PC, Budget, Stream, mfLoop(Target, Remaining, LoopPC, After, RestStack)) =
+     mTraceGo(ROM, Target, Budget, Stream,
+              mfLoop(Target, sd(Remaining, 1), LoopPC, After, RestStack))
+     if PC == LoopPC /\ Remaining > 0 .
+  ceq mTraceGo(ROM, PC, Budget, Stream, mfLoop(Target, 0, LoopPC, After, RestStack)) =
+     mTraceGo(ROM, After, Budget, Stream, RestStack)
+     if PC == LoopPC .
+  ceq mTraceGo(ROM, PC, Budget, Stream, Stack) =
+     mTraceStep(ROM, PC, Budget, Stream,
+                msFind(ROM, PC, mstreamSpecs(Stream)), Stack)
+     if PC < gbLen(ROM) /\ Budget > 0 .
+
+  op mTraceStep : GBStr Nat Nat MStream MSpec MFlowStack -> MEvents .
+  eq mTraceStep(ROM, PC, Budget, Stream, msNoSpec, Stack) =
+     mrec(PC, 1, meRaw(at(ROM, PC))) mecat
+     mTraceGo(ROM, PC + 1, sd(Budget, 1), Stream, Stack) .
+  eq mTraceStep(ROM, PC, Budget, Stream, msEnd(Op), Stack) =
+     mrec(PC, 1, meEnd) .
+  eq mTraceStep(ROM, PC, Budget, Stream, msReturn(Op), mfCall(ReturnPC, RestStack)) =
+     mrec(PC, 1, meReturn) mecat
+     mTraceGo(ROM, ReturnPC, sd(Budget, 1), Stream, RestStack) .
+  eq mTraceStep(ROM, PC, Budget, Stream, msReturn(Op), Stack) =
+     mrec(PC, 1, meReturn) [owise] .
+  eq mTraceStep(ROM, PC, Budget, Stream, msJump(Op, PtrScheme), Stack) =
+     mrec(PC, 1 + dPtrWidth(PtrScheme),
+          meJump(dPtrResolve(ROM, PC + 1, PtrScheme))) mecat
+     mTraceTarget(ROM, PC, Budget, Stream,
+                  dPtrResolve(ROM, PC + 1, PtrScheme), Stack,
+                  1 + dPtrWidth(PtrScheme)) .
+  eq mTraceStep(ROM, PC, Budget, Stream, msCall(Op, PtrScheme), Stack) =
+     mrec(PC, 1 + dPtrWidth(PtrScheme),
+          meCall(dPtrResolve(ROM, PC + 1, PtrScheme))) mecat
+     mTraceTarget(ROM, PC, Budget, Stream,
+                  dPtrResolve(ROM, PC + 1, PtrScheme),
+                  mfCall(PC + 1 + dPtrWidth(PtrScheme), Stack),
+                  1 + dPtrWidth(PtrScheme)) .
+  eq mTraceStep(ROM, PC, Budget, Stream,
+                msLoop(Op, Width, Endian, PtrScheme), Stack) =
+     mrec(PC, 1 + Width + dPtrWidth(PtrScheme),
+          meLoop(mNumAt(ROM, PC + 1, Width, Endian),
+                 dPtrResolve(ROM, PC + 1 + Width, PtrScheme))) mecat
+     mTraceLoop(ROM, PC, Budget, Stream,
+                mNumAt(ROM, PC + 1, Width, Endian),
+                dPtrResolve(ROM, PC + 1 + Width, PtrScheme), Stack,
+                1 + Width + dPtrWidth(PtrScheme)) .
+  eq mTraceStep(ROM, PC, Budget, Stream, Spec, Stack) =
+     mrec(PC, 1 + msOperands(Spec), mEventOf(ROM, PC, Spec)) mecat
+     (if msStops(Spec) then meNil
+      else mTraceGo(ROM, PC + 1 + msOperands(Spec),
+                    sd(Budget, 1 + msOperands(Spec)), Stream, Stack) fi)
+     [owise] .
+
+  op mTraceTarget : GBStr Nat Nat MStream DPtrResult MFlowStack Nat -> MEvents .
+  eq mTraceTarget(ROM, PC, Budget, Stream, dptrOk(Target), Stack, Width) =
+     mTraceGo(ROM, Target, sd(Budget, Width), Stream, Stack) .
+  eq mTraceTarget(ROM, PC, Budget, Stream, dptrBad, Stack, Width) = meNil .
+
+  op mTraceLoop : GBStr Nat Nat MStream Nat DPtrResult MFlowStack Nat -> MEvents .
+  eq mTraceLoop(ROM, PC, Budget, Stream, 0, Result, Stack, Width) =
+     mTraceGo(ROM, PC + Width, sd(Budget, Width), Stream, Stack) .
+  eq mTraceLoop(ROM, PC, Budget, Stream, Count, dptrOk(Target), Stack, Width) =
+     mTraceGo(ROM, Target, sd(Budget, Width), Stream,
+              mfLoop(Target, sd(Count, 1), PC, PC + Width, Stack)) .
+  eq mTraceLoop(ROM, PC, Budget, Stream, Count, dptrBad, Stack, Width) = meNil .
+
+  *** ==================================================================
+  *** 7. Song/channel/order/pattern/instrument/wave/noise layouts
+  *** ==================================================================
+  op msong : Nat Nat DPointer -> MSongLayout [ctor] .
+  *** channel count, pointer-table offset in song header, pointer scheme
+  op mSongCount : MSongLayout -> Nat .
+  op mSongPtrOffset : MSongLayout -> Nat .
+  op mSongPtrScheme : MSongLayout -> DPointer .
+  eq mSongCount(msong(Count, Width, PtrScheme)) = Count .
+  eq mSongPtrOffset(msong(Count, Width, PtrScheme)) = Width .
+  eq mSongPtrScheme(msong(Count, Width, PtrScheme)) = PtrScheme .
+
+  op musicChannelPointer : GBStr Nat MSongLayout Nat -> DPtrResult .
+  ceq musicChannelPointer(ROM, Header, msong(Count, Offset, PtrScheme), Index) =
+     dPtrResolve(ROM, Header + Offset + Index * dPtrWidth(PtrScheme), PtrScheme)
+     if Index < Count /\
+        dFieldValid(ROM, Header + Offset + Index * dPtrWidth(PtrScheme),
+                    dPtrWidth(PtrScheme)) .
+  eq musicChannelPointer(ROM, Header, SongLayout, Index) = dptrBad [owise] .
+
+  op morderLinear : Nat Nat Nat MEndian -> MOrderLayout [ctor] .
+  *** physical start, count, encoded entry width, byte order
+  op morderPointers : Nat Nat DPointer -> MOrderLayout [ctor] .
+  op morderCount : MOrderLayout -> Nat .
+  eq morderCount(morderLinear(Start, Count, Width, Endian)) = Count .
+  eq morderCount(morderPointers(Start, Count, PtrScheme)) = Count .
+
+  op musicOrderValue : GBStr MOrderLayout Nat -> Nat .
+  ceq musicOrderValue(ROM, morderLinear(Start, Count, Width, Endian), Index) =
+     mNumAt(ROM, Start + Index * Width, Width, Endian)
+     if Index < Count .
+  eq musicOrderValue(ROM, OrderLayout, Index) = 0 [owise] .
+
+  op musicOrderPointer : GBStr MOrderLayout Nat -> DPtrResult .
+  ceq musicOrderPointer(ROM, morderPointers(Start, Count, PtrScheme), Index) =
+     dPtrResolve(ROM, Start + Index * dPtrWidth(PtrScheme), PtrScheme)
+     if Index < Count /\
+        dFieldValid(ROM, Start + Index * dPtrWidth(PtrScheme),
+                    dPtrWidth(PtrScheme)) .
+  eq musicOrderPointer(ROM, OrderLayout, Index) = dptrBad [owise] .
+
+  op mpatternLinear : Nat Nat Nat -> MPatternLayout [ctor] .
+  op mpatternPointers : Nat Nat DPointer -> MPatternLayout [ctor] .
+  op mpatternCount : MPatternLayout -> Nat .
+  eq mpatternCount(mpatternLinear(Start, Count, Stride)) = Count .
+  eq mpatternCount(mpatternPointers(Start, Count, PtrScheme)) = Count .
+
+  op musicPatternAddress : GBStr MPatternLayout Nat -> DPtrResult .
+  ceq musicPatternAddress(ROM, mpatternLinear(Start, Count, Stride), Index) =
+     dptrOk(Start + Index * Stride) if Index < Count .
+  ceq musicPatternAddress(ROM, mpatternPointers(Start, Count, PtrScheme), Index) =
+     dPtrResolve(ROM, Start + Index * dPtrWidth(PtrScheme), PtrScheme)
+     if Index < Count /\
+        dFieldValid(ROM, Start + Index * dPtrWidth(PtrScheme),
+                    dPtrWidth(PtrScheme)) .
+  eq musicPatternAddress(ROM, PatternLayout, Index) = dptrBad [owise] .
+
+  op minstrumentLinear : Nat Nat Nat -> MInstrumentLayout [ctor] .
+  op minstrumentBytes : GBStr MInstrumentLayout Nat -> GBStr .
+  eq minstrumentBytes(ROM, minstrumentLinear(Start, Count, Stride), Index) =
+     if Index < Count then slice(ROM, Start + Index * Stride, Stride) else eps fi .
+
+  op mwaveTable : Nat Nat Nat -> MWaveLayout [ctor] .
+  op mwaveBytes : GBStr MWaveLayout Nat -> GBStr .
+  eq mwaveBytes(ROM, mwaveTable(Start, Count, Width), Index) =
+     if Index < Count then slice(ROM, Start + Index * Width, Width) else eps fi .
+
+  op mnoiseTable : Nat Nat Nat MEndian -> MNoiseLayout [ctor] .
+  op mnoiseValue : GBStr MNoiseLayout Nat -> Nat .
+  eq mnoiseValue(ROM, mnoiseTable(Start, Count, Width, Endian), Index) =
+     if Index < Count then mNumAt(ROM, Start + Index * Width, Width, Endian) else 0 fi .
+
+  op mregion : String Nat Nat Nat -> MRegion [ctor] .
+  *** name, physical ROM offset, encoded byte count, decoded byte count
+  op mregionTsv : MRegion -> String .
+  eq mregionTsv(mregion(Tag, Start, Encoded, Decoded)) =
+     Tag + char(9) + "0x" + hex8(Start) + char(9) +
+     string(Encoded, 10) + char(9) + string(Decoded, 10) + char(10) .
+
+  *** ==================================================================
+  *** 8. Named engine profiles (all binary rules remain explicit arguments)
+  *** ==================================================================
+  op musicProfile : String MStream MSongLayout MOrderLayout MPatternLayout
+                    MInstrumentLayout MWaveLayout MNoiseLayout MCompression
+                    -> MProfile [ctor] .
+  op musicProfileName : MProfile -> String .
+  op musicProfileStream : MProfile -> MStream .
+  op musicProfileSong : MProfile -> MSongLayout .
+  op musicProfileOrder : MProfile -> MOrderLayout .
+  op musicProfilePattern : MProfile -> MPatternLayout .
+  op musicProfileInstrument : MProfile -> MInstrumentLayout .
+  op musicProfileWave : MProfile -> MWaveLayout .
+  op musicProfileNoise : MProfile -> MNoiseLayout .
+  op musicProfileCompression : MProfile -> MCompression .
+  eq musicProfileName(musicProfile(Name, Stream, Song, Order, Pattern,
+                                    Instrument, Wave, Noise, Compression)) = Name .
+  eq musicProfileStream(musicProfile(Name, Stream, Song, Order, Pattern,
+                                      Instrument, Wave, Noise, Compression)) = Stream .
+  eq musicProfileSong(musicProfile(Name, Stream, Song, Order, Pattern,
+                                    Instrument, Wave, Noise, Compression)) = Song .
+  eq musicProfileOrder(musicProfile(Name, Stream, Song, Order, Pattern,
+                                    Instrument, Wave, Noise, Compression)) = Order .
+  eq musicProfilePattern(musicProfile(Name, Stream, Song, Order, Pattern,
+                                      Instrument, Wave, Noise, Compression)) = Pattern .
+  eq musicProfileInstrument(musicProfile(Name, Stream, Song, Order, Pattern,
+                                         Instrument, Wave, Noise, Compression)) = Instrument .
+  eq musicProfileWave(musicProfile(Name, Stream, Song, Order, Pattern,
+                                   Instrument, Wave, Noise, Compression)) = Wave .
+  eq musicProfileNoise(musicProfile(Name, Stream, Song, Order, Pattern,
+                                    Instrument, Wave, Noise, Compression)) = Noise .
+  eq musicProfileCompression(musicProfile(Name, Stream, Song, Order, Pattern,
+                                           Instrument, Wave, Noise, Compression)) = Compression .
+
+  op gameFreakProfile : MStream MSongLayout MOrderLayout MPatternLayout
+                        MInstrumentLayout MWaveLayout MNoiseLayout MCompression
+                        -> MProfile [ctor] .
+  eq gameFreakProfile(Stream, Song, Order, Pattern, Instrument, Wave, Noise, Compression) =
+     musicProfile("game-freak-gen-i-ii", Stream, Song, Order, Pattern,
+                  Instrument, Wave, Noise, Compression) .
+
+  op ugeProfile : MStream MSongLayout MOrderLayout MPatternLayout
+                  MInstrumentLayout MWaveLayout MNoiseLayout MCompression
+                  -> MProfile [ctor] .
+  eq ugeProfile(Stream, Song, Order, Pattern, Instrument, Wave, Noise, Compression) =
+     musicProfile("hUGEDriver-UGE", Stream, Song, Order, Pattern,
+                  Instrument, Wave, Noise, Compression) .
+
+  op carillonProfile : MStream MSongLayout MOrderLayout MPatternLayout
+                       MInstrumentLayout MWaveLayout MNoiseLayout MCompression
+                       -> MProfile [ctor] .
+  eq carillonProfile(Stream, Song, Order, Pattern, Instrument, Wave, Noise, Compression) =
+     musicProfile("carillon", Stream, Song, Order, Pattern,
+                  Instrument, Wave, Noise, Compression) .
+
+  op musicProfileStreamDump : GBStr Nat MProfile -> String .
+  eq musicProfileStreamDump(ROM, Start, Profile) =
+     musicStreamDump(ROM, Start, musicProfileStream(Profile)) .
+
+  op musicProfileTrackerDump : GBStr Nat Nat MProfile -> String .
+  eq musicProfileTrackerDump(ROM, Start, Channel, Profile) =
+     musicTrackerDump(ROM, Start, Channel, musicProfileStream(Profile)) .
+
+  op musicSongDump : GBStr Nat MProfile -> String .
+  eq musicSongDump(ROM, Header, Profile) =
+     musicSongDumpGo(ROM, Header, 0, Profile) .
+
+  op musicSongDumpGo : GBStr Nat Nat MProfile -> String .
+  eq musicSongDumpGo(ROM, Header, Index, Profile) =
+     if Index >= mSongCount(musicProfileSong(Profile)) then ""
+     else musicChannelLine(ROM, Header, Index, Profile) +
+          musicSongDumpGo(ROM, Header, s(Index), Profile)
+     fi .
+
+  op musicChannelLine : GBStr Nat Nat MProfile -> String .
+  eq musicChannelLine(ROM, Header, Index, Profile) =
+     "channel=" + string(Index, 10) + " " +
+     musicChannelPointerText(musicChannelPointer(
+       ROM, Header, musicProfileSong(Profile), Index)) + "\n" +
+     musicChannelBody(ROM, musicChannelPointer(
+       ROM, Header, musicProfileSong(Profile), Index), Profile) .
+
+  op musicChannelBody : GBStr DPtrResult MProfile -> String .
+  eq musicChannelBody(ROM, dptrOk(Start), Profile) =
+     mEventText(mDecode(ROM, Start,
+                        mstreamLimit(musicProfileStream(Profile)),
+                        musicProfileStream(Profile))) .
+  eq musicChannelBody(ROM, dptrBad, Profile) = "" .
+
+  op musicChannelPointerText : DPtrResult -> String .
+  eq musicChannelPointerText(dptrOk(N)) = "0x" + hex8(N) .
+  eq musicChannelPointerText(dptrBad) = "<INVALID-POINTER>" .
+
+  *** ==================================================================
+  *** 9. Explicit compression/decompression profiles
+  *** ==================================================================
+  ops mcompRaw mcompLzss : -> MCompression [ctor] .
+  op mcompRle8 : Nat -> MCompression [ctor] .
+
+  op mRepeat : Nat Nat -> GBStr .
+  eq mRepeat(Byte, 0) = eps .
+  eq mRepeat(Byte, Count) = p(Byte) ∙ mRepeat(Byte, sd(Count, 1)) [owise] .
+
+  op mRleDecode : GBStr Nat Nat -> GBStr .
+  *** input, decoded limit, count=Terminator (one-byte pair marker)
+  eq mRleDecode(ROM, 0, Terminator) = eps .
+  ceq mRleDecode(ROM, Limit, Terminator) = eps
+     if gbLen(ROM) == 0 /\ Limit > 0 .
+  ceq mRleDecode(ROM, Limit, Terminator) = eps
+     if gbLen(ROM) > 0 /\ at(ROM, 0) == Terminator .
+  ceq mRleDecode(ROM, Limit, Terminator) =
+     mRepeat(at(ROM, 1),
+             if at(ROM, 0) <= Limit then at(ROM, 0) else Limit fi) ∙
+     mRleDecode(drop(ROM, 2),
+                sd(Limit, if at(ROM, 0) <= Limit then at(ROM, 0) else Limit fi),
+                Terminator)
+     if gbLen(ROM) >= 2 .
+  eq mRleDecode(ROM, Limit, Terminator) = eps [owise] .
+
+  op mLzRef : GBStr Nat -> Nat .
+  ceq mLzRef(Out, Distance) = at(Out, sd(gbLen(Out), Distance))
+     if Distance > 0 /\ Distance <= gbLen(Out) .
+  eq mLzRef(Out, Distance) = 0 [owise] .
+
+  op mLzCopy : GBStr Nat Nat -> GBStr .
+  eq mLzCopy(Out, Distance, 0) = Out .
+  eq mLzCopy(Out, Distance, Count) =
+     mLzCopy(Out ∙ p(mLzRef(Out, Distance)), Distance, sd(Count, 1)) [owise] .
+
+  op mLzGo : GBStr GBStr Nat Nat Nat -> GBStr .
+  *** input, output, flags (LSB first), remaining flag bits, output limit
+  eq mLzGo(Input, Out, Flags, Bits, 0) = Out .
+  ceq mLzGo(Input, Out, Flags, 0, Limit) =
+     mLzGo(drop(Input, 1), Out, at(Input, 0), 8, Limit)
+     if Limit > 0 /\ gbLen(Input) > 0 .
+  ceq mLzGo(Input, Out, Flags, Bits, Limit) =
+     mLzGo(drop(Input, 1), Out ∙ p(at(Input, 0)), Flags quo 2,
+           sd(Bits, 1), sd(Limit, 1))
+     if Limit > 0 /\ Bits > 0 /\ (Flags rem 2) == 1 /\ gbLen(Input) > 0 .
+  ceq mLzGo(Input, Out, Flags, Bits, Limit) =
+     mLzGo(drop(Input, 2),
+           mLzCopy(Out, at(Input, 0) + bits(at(Input, 1), 4, 4) * 256 + 1,
+                   if bits(at(Input, 1), 0, 4) + 3 <= Limit
+                   then bits(at(Input, 1), 0, 4) + 3 else Limit fi),
+           Flags quo 2, sd(Bits, 1),
+           sd(Limit, bits(at(Input, 1), 0, 4) + 3))
+     if Limit > 0 /\ Bits > 0 /\ (Flags rem 2) == 0 /\ gbLen(Input) >= 2 .
+  eq mLzGo(Input, Out, Flags, Bits, Limit) = Out [owise] .
+
+  op musicDecompress : MCompression GBStr Nat -> GBStr .
+  eq musicDecompress(mcompRaw, ROM, Limit) = take(ROM, Limit) .
+  eq musicDecompress(mcompRle8(Terminator), ROM, Limit) =
+     mRleDecode(ROM, Limit, Terminator) .
+  eq musicDecompress(mcompLzss, ROM, Limit) = mLzGo(ROM, eps, 0, 0, Limit) .
+
+  op musicReadCompressed : GBStr Nat Nat Nat MCompression -> GBStr .
+  *** ROM, physical start, encoded length, decoded limit, explicit profile
+  eq musicReadCompressed(ROM, Start, Encoded, Decoded, Compression) =
+     musicDecompress(Compression, slice(ROM, Start, Encoded), Decoded) .
+
+  op musicCompressedRegion : GBStr String Nat Nat Nat MCompression -> MRegion .
+  eq musicCompressedRegion(ROM, Name, Start, Encoded, Decoded, Compression) =
+     mregion(Name, Start, Encoded,
+             gbLen(musicReadCompressed(ROM, Start, Encoded, Decoded, Compression))) .
+
+endfm

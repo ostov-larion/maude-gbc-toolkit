@@ -1,0 +1,381 @@
+******************************************************************************
+***
+***  GBC TOOLKIT -- gbc-gfx-profile.maude
+***
+***  Profile layer above gbc-gfx-dump.maude.
+***
+***  A graphic region is described explicitly by a tile layout, a palette,
+***  map/attribute metadata and a compression profile.  No byte-pattern
+***  detector is used.  Addresses returned by this layer are physical ROM
+***  offsets; tile lengths are encoded byte counts.
+***
+******************************************************************************
+
+load gbc-gfx-dump.maude .
+
+fmod GBC-GFX-PROFILE is
+  protecting GBC-GFX-DUMP .
+
+  sort GfxLayout GfxMapMeta GfxProfile GfxCompression GfxSpriteHit .
+
+  *** ==================================================================
+  *** 1. Tile layouts and physical addresses
+  *** ==================================================================
+  op gfxLinearLayout : Nat Nat GfxFormat -> GfxLayout [ctor] .
+  op gfxStrideLayout : Nat Nat Nat GfxFormat -> GfxLayout [ctor] .
+  op gfxPointerLayout : Nat Nat DPointer GfxFormat -> GfxLayout [ctor] .
+  op gfxBankLayout : Nat Nat Nat GfxFormat -> GfxLayout [ctor] .
+  *** bank number, CPU start address in 4000..7fff, tile count, format
+
+  vars GROM GData GData1 GMap GAttr GPalette GPal GInput : GBStr .
+  vars GStart GCount GStride GIndex GAddr GBank GCpu GCols GRows GScale : Nat .
+  vars GWidth GHeight GTile GOffset GLength GName GDecoded GEncoded : Nat .
+  vars Start Count Stride Index Addr Bank Cpu Cols Rows Scale Width Height : Nat .
+  vars Tile Offset Length Decoded Encoded GByte GDistance GBits GFlags LocalX LocalY : Nat .
+  vars GNameText : String .
+  var GFmt : GfxFormat .
+  var GScheme : DPointer .
+  var GLayout : GfxLayout .
+  var GProfile : GfxProfile .
+  var GCompression : GfxCompression .
+  var GMeta : GfxMapMeta .
+  var Result : DPtrResult .
+
+  op gfxLayoutCount : GfxLayout -> Nat .
+  eq gfxLayoutCount(gfxLinearLayout(Start, Count, GFmt)) = Count .
+  eq gfxLayoutCount(gfxStrideLayout(Start, Count, Stride, GFmt)) = Count .
+  eq gfxLayoutCount(gfxPointerLayout(Start, Count, GScheme, GFmt)) = Count .
+  eq gfxLayoutCount(gfxBankLayout(Bank, Cpu, Count, GFmt)) = Count .
+
+  op gfxLayoutFormat : GfxLayout -> GfxFormat .
+  eq gfxLayoutFormat(gfxLinearLayout(Start, Count, GFmt)) = GFmt .
+  eq gfxLayoutFormat(gfxStrideLayout(Start, Count, Stride, GFmt)) = GFmt .
+  eq gfxLayoutFormat(gfxPointerLayout(Start, Count, GScheme, GFmt)) = GFmt .
+  eq gfxLayoutFormat(gfxBankLayout(Bank, Cpu, Count, GFmt)) = GFmt .
+
+  op gfxLayoutAddress : GBStr GfxLayout Nat -> DPtrResult .
+  ceq gfxLayoutAddress(GROM, gfxLinearLayout(Start, Count, GFmt), Index) =
+     dptrOk(Start + Index * gfxTileBytes(GFmt))
+     if Index < Count /\
+        Start + Index * gfxTileBytes(GFmt) + gfxTileBytes(GFmt) <= gbLen(GROM) .
+  ceq gfxLayoutAddress(GROM, gfxStrideLayout(Start, Count, Stride, GFmt), Index) =
+     dptrOk(Start + Index * Stride)
+     if Index < Count /\
+        Start + Index * Stride + gfxTileBytes(GFmt) <= gbLen(GROM) .
+  op gfxPointerTileAddress : GBStr DPtrResult GfxFormat -> DPtrResult .
+  ceq gfxPointerTileAddress(GROM, dptrOk(Addr), GFmt) = dptrOk(Addr)
+     if Addr + gfxTileBytes(GFmt) <= gbLen(GROM) .
+  eq gfxPointerTileAddress(GROM, Result, GFmt) = dptrBad [owise] .
+
+  ceq gfxLayoutAddress(GROM, gfxPointerLayout(Start, Count, GScheme, GFmt), Index) =
+     gfxPointerTileAddress(
+       GROM,
+       dPtrResolve(GROM, Start + Index * dPtrWidth(GScheme), GScheme),
+       GFmt)
+     if Index < Count /\
+        dFieldValid(GROM, Start + Index * dPtrWidth(GScheme),
+                    dPtrWidth(GScheme)) .
+  ceq gfxLayoutAddress(GROM, gfxBankLayout(Bank, Cpu, Count, GFmt), Index) =
+     dptrOk(bankBase(Bank) + sd(Cpu, 16384) +
+            Index * gfxTileBytes(GFmt))
+     if Index < Count /\ Cpu >= 16384 /\ Cpu <= 32767 /\
+        bankBase(Bank) + sd(Cpu, 16384) +
+        Index * gfxTileBytes(GFmt) + gfxTileBytes(GFmt) <= gbLen(GROM) .
+  eq gfxLayoutAddress(GROM, GLayout, Index) = dptrBad [owise] .
+
+  op gfxLayoutTile : GBStr GfxLayout Nat -> GBStr .
+  eq gfxLayoutTile(GROM, GLayout, Index) =
+     gfxLayoutTileAt(GROM, gfxLayoutAddress(GROM, GLayout, Index),
+                     gfxLayoutFormat(GLayout)) .
+
+  op gfxLayoutTileAt : GBStr DPtrResult GfxFormat -> GBStr .
+  eq gfxLayoutTileAt(GROM, dptrOk(Addr), GFmt) = slice(GROM, Addr, gfxTileBytes(GFmt)) .
+  eq gfxLayoutTileAt(GROM, dptrBad, GFmt) = eps .
+
+  *** A layout-aware direct dump keeps physical address and encoded length.
+  op gfxLayoutRowAt : GBStr Nat GfxFormat DPtrResult -> String .
+  eq gfxLayoutRowAt(GROM, Index, GFmt, dptrOk(Addr)) =
+     gfxDumpRowTsv(gfxDumpRow(Addr, gfxTileBytes(GFmt), Index,
+       gfxFormatWidth(GFmt), gfxFormatHeight(GFmt),
+       gfxPixels(slice(GROM, Addr, gfxTileBytes(GFmt)), GFmt, 0),
+       dump(slice(GROM, Addr, gfxTileBytes(GFmt))))) .
+  eq gfxLayoutRowAt(GROM, Index, GFmt, dptrBad) =
+     "0x00000000" + char(9) + "0" + char(9) + string(Index, 10) +
+     char(9) + "0" + char(9) + "0" + char(9) +
+     "<INVALID-POINTER>" + char(9) + "" + char(10) .
+
+  op gfxLayoutDumpGo : GBStr GfxLayout Nat -> String .
+  eq gfxLayoutDumpGo(GROM, GLayout, Index) =
+     if Index >= gfxLayoutCount(GLayout) then ""
+     else gfxLayoutRowAt(GROM, Index, gfxLayoutFormat(GLayout),
+                         gfxLayoutAddress(GROM, GLayout, Index)) +
+          gfxLayoutDumpGo(GROM, GLayout, s(Index))
+     fi .
+
+  op gfxDumpLayout : GBStr GfxLayout -> String .
+  eq gfxDumpLayout(GROM, GLayout) =
+     gfxDumpHeader + gfxLayoutDumpGo(GROM, GLayout, 0) .
+
+  *** ==================================================================
+  *** 2. Tile-map/attribute metadata and named render targets
+  *** ==================================================================
+  op gfxMapMeta : String Nat Nat Nat Nat Nat Nat -> GfxMapMeta [ctor] .
+  *** name, tile-map physical offset, attr-map physical offset,
+  *** encoded map length, encoded attr length, columns, rows
+
+  op gfxMapMetaTsv : GfxMapMeta -> String .
+  eq gfxMapMetaTsv(gfxMapMeta(GNameText, GStart, GAddr, GLength, GEncoded,
+                              GCols, GRows)) =
+     GNameText + char(9) + "0x" + hex8(GStart) + char(9) +
+     "0x" + hex8(GAddr) + char(9) + string(GLength, 10) + char(9) +
+     string(GEncoded, 10) + char(9) + string(GCols, 10) + char(9) +
+     string(GRows, 10) + char(10) .
+
+  op gfxBackground : GBStr GBStr GBStr GBStr GfxFormat Nat Nat GBStr Nat -> GfxImage .
+  *** tiles bank0, tiles bank1, map, attrs, format, cols, rows, palette, scale
+  eq gfxBackground(GData, GData1, GMap, GAttr, GFmt, GCols, GRows,
+                   GPalette, GScale) =
+     gfxMapImage(GData, GData1, GMap, GAttr, GFmt, GCols, GRows,
+                 GPalette, GScale) .
+
+  op gfxWindow : GBStr GBStr GBStr GBStr GfxFormat Nat Nat GBStr Nat -> GfxImage .
+  eq gfxWindow(GData, GData1, GMap, GAttr, GFmt, GCols, GRows,
+               GPalette, GScale) =
+     gfxMapImage(GData, GData1, GMap, GAttr, GFmt, GCols, GRows,
+                 GPalette, GScale) .
+
+  *** ==================================================================
+  *** 3. Layout-backed pixel-perfect image
+  *** ==================================================================
+  op gfxLayoutImage : GBStr GfxLayout Nat GBStr Nat -> GfxImage [ctor] .
+  *** ROM, layout, columns, palette, integer scale
+
+  op gfxLayoutRows : Nat Nat -> Nat .
+  ceq gfxLayoutRows(GCount, GCols) = sd(GCount + GCols, 1) quo GCols
+     if GCount > 0 /\ GCols > 0 .
+  eq gfxLayoutRows(GCount, GCols) = 0 [owise] .
+
+  eq gfxImageFormat(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale)) =
+     gfxLayoutFormat(GLayout) .
+  eq gfxImageScale(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale)) = GScale .
+  eq gfxImageWidth(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale)) =
+     GCols * gfxFormatWidth(gfxLayoutFormat(GLayout)) * GScale .
+  eq gfxImageHeight(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale)) =
+     gfxLayoutRows(gfxLayoutCount(GLayout), GCols) *
+     gfxFormatHeight(gfxLayoutFormat(GLayout)) * GScale .
+  eq gfxImagePalette(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale)) =
+     GPalette .
+
+  ceq gfxImagePixel(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale),
+                    GIndex, GAddr) =
+     gfxPixelAt(gfxLayoutTile(GROM, GLayout,
+       ((GAddr quo GScale) quo gfxFormatHeight(gfxLayoutFormat(GLayout))) * GCols +
+       ((GIndex quo GScale) quo gfxFormatWidth(gfxLayoutFormat(GLayout)))),
+       gfxLayoutFormat(GLayout),
+       (GIndex quo GScale) rem gfxFormatWidth(gfxLayoutFormat(GLayout)),
+       (GAddr quo GScale) rem gfxFormatHeight(gfxLayoutFormat(GLayout)))
+     if GScale > 0 /\
+        GIndex < gfxImageWidth(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale)) /\
+        GAddr < gfxImageHeight(gfxLayoutImage(GROM, GLayout, GCols, GPalette, GScale)) .
+
+  *** ==================================================================
+  *** 4. OAM/sprite-oriented rendering
+  *** ==================================================================
+  op gfxNoSprite : -> GfxSpriteHit [ctor] .
+  op gfxSpriteHit : Nat Nat Nat -> GfxSpriteHit [ctor] .
+  *** OAM index, local x, local y
+
+  op gfxOamY : GBStr Nat -> Nat .
+  eq gfxOamY(GAttr, Index) = sd(at(GAttr, Index * 4), 16) .
+  op gfxOamX : GBStr Nat -> Nat .
+  eq gfxOamX(GAttr, Index) = sd(at(GAttr, Index * 4 + 1), 8) .
+  op gfxOamTile : GBStr Nat -> Nat .
+  eq gfxOamTile(GAttr, Index) = at(GAttr, Index * 4 + 2) .
+  op gfxOamAttr : GBStr Nat -> Nat .
+  eq gfxOamAttr(GAttr, Index) = at(GAttr, Index * 4 + 3) .
+
+  op gfxSpriteHitGo : GBStr Nat GfxFormat Nat Nat Nat Nat -> GfxSpriteHit .
+  *** OAM, count, format, canvas x/y, current OAM index, unused marker
+  eq gfxSpriteHitGo(GAttr, Count, GFmt, GIndex, GAddr, GTile, GOffset) =
+     if GTile >= Count then gfxNoSprite
+     else if GIndex >= gfxOamX(GAttr, GTile) and
+             GIndex < gfxOamX(GAttr, GTile) + gfxFormatWidth(GFmt) and
+             GAddr >= gfxOamY(GAttr, GTile) and
+             GAddr < gfxOamY(GAttr, GTile) + gfxFormatHeight(GFmt)
+          then gfxSpriteHit(GTile,
+                 sd(GIndex, gfxOamX(GAttr, GTile)),
+                 sd(GAddr, gfxOamY(GAttr, GTile)))
+          else gfxSpriteHitGo(GAttr, Count, GFmt, GIndex, GAddr,
+                              s(GTile), GOffset)
+          fi
+     fi .
+
+  op gfxSpriteHitAt : GBStr Nat GfxFormat Nat Nat -> GfxSpriteHit .
+  eq gfxSpriteHitAt(GAttr, Count, GFmt, GIndex, GAddr) =
+     gfxSpriteHitGo(GAttr, Count, GFmt, GIndex, GAddr, 0, 0) .
+
+  op gfxSpritePixelAt : GBStr GBStr GBStr Nat GfxFormat Nat Nat -> Nat .
+  *** tiles0, tiles1, OAM, count, format, canvas x/y
+  eq gfxSpritePixelAt(GData, GPalette, GAttr, Count, GFmt, GIndex, GAddr) =
+     gfxSpritePixelHit(GData, GPalette, GAttr, Count, GFmt, GIndex, GAddr,
+                       gfxSpriteHitAt(GAttr, Count, GFmt, GIndex, GAddr)) .
+
+  op gfxSpritePixelHit : GBStr GBStr GBStr Nat GfxFormat Nat Nat GfxSpriteHit -> Nat .
+  eq gfxSpritePixelHit(GData, GPalette, GAttr, Count, GFmt, GIndex, GAddr,
+                       gfxNoSprite) = 0 .
+  eq gfxSpritePixelHit(GData, GPalette, GAttr, Count, GFmt, GIndex, GAddr,
+                       gfxSpriteHit(GTile, GIndex, GAddr)) =
+     gfxPixelAt(gfxMapTile(GData, GPalette, gfxOamTile(GAttr, GTile),
+                           gfxOamAttr(GAttr, GTile), GFmt), GFmt,
+       gfxFlipCoord(gfxAttrXFlip(gfxOamAttr(GAttr, GTile)), GIndex,
+                    gfxFormatWidth(GFmt)),
+       gfxFlipCoord(gfxAttrYFlip(gfxOamAttr(GAttr, GTile)), GAddr,
+                    gfxFormatHeight(GFmt))) .
+
+  op gfxSpriteColorAt : GBStr GBStr GBStr Nat GfxFormat Nat Nat -> Nat .
+  eq gfxSpriteColorAt(GData, GPalette, GAttr, Count, GFmt, GIndex, GAddr) =
+     gfxSpriteColorHit(GAttr, Count, GFmt, GIndex, GAddr,
+                       gfxSpriteHitAt(GAttr, Count, GFmt, GIndex, GAddr)) .
+  op gfxSpriteColorHit : GBStr Nat GfxFormat Nat Nat GfxSpriteHit -> Nat .
+  eq gfxSpriteColorHit(GAttr, Count, GFmt, GIndex, GAddr, gfxNoSprite) = 0 .
+  eq gfxSpriteColorHit(GAttr, Count, GFmt, GIndex, GAddr,
+                       gfxSpriteHit(GTile, LocalX, LocalY)) =
+     gfxAttrPalette(gfxOamAttr(GAttr, GTile)) .
+
+  op gfxSpritesImage : GBStr GBStr GBStr Nat GfxFormat Nat Nat GBStr Nat
+                       -> GfxImage [ctor] .
+  *** tiles0, tiles1, OAM, sprite count, format, canvas columns/rows,
+  *** palette and integer scale
+  eq gfxImageFormat(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                    GCols, GRows, GPal, GScale)) = GFmt .
+  eq gfxImageScale(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                   GCols, GRows, GPal, GScale)) = GScale .
+  eq gfxImageWidth(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                   GCols, GRows, GPal, GScale)) =
+     GCols * gfxFormatWidth(GFmt) * GScale .
+  eq gfxImageHeight(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                    GCols, GRows, GPal, GScale)) =
+     GRows * gfxFormatHeight(GFmt) * GScale .
+  eq gfxImagePalette(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                     GCols, GRows, GPal, GScale)) = GPal .
+  ceq gfxImagePixel(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                    GCols, GRows, GPal, GScale),
+                    GIndex, GAddr) =
+     gfxSpritePixelAt(GData, GData1, GAttr, Count, GFmt,
+                      GIndex quo GScale, GAddr quo GScale)
+     if GScale > 0 .
+  ceq gfxImageColorMap(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                      GCols, GRows, GPal, GScale),
+                       GIndex, GAddr) =
+     gfxColor555(GPal, pow2b(gfxFormatBpp(GFmt)),
+       gfxSpriteColorAt(GData, GData1, GAttr, Count, GFmt,
+                        GIndex quo GScale, GAddr quo GScale),
+       gfxImagePixel(gfxSpritesImage(GData, GData1, GAttr, Count, GFmt,
+                                    GCols, GRows, GPal, GScale),
+                     GIndex, GAddr))
+     if GScale > 0 .
+
+  *** ==================================================================
+  *** 5. Explicit graphics compression profiles
+  *** ==================================================================
+  ops gfxCompRaw gfxCompLzss : -> GfxCompression [ctor] .
+  op gfxCompRle8 : Nat -> GfxCompression [ctor] .
+
+  op gfxRepeat : Nat Nat -> GBStr .
+  eq gfxRepeat(GByte, 0) = eps .
+  eq gfxRepeat(GByte, GCount) =
+     p(GByte) ∙ gfxRepeat(GByte, sd(GCount, 1)) [owise] .
+
+  op gfxRleDecode : GBStr Nat Nat -> GBStr .
+  eq gfxRleDecode(GROM, 0, GByte) = eps .
+  ceq gfxRleDecode(GROM, GCount, GByte) = eps
+     if gbLen(GROM) == 0 .
+  ceq gfxRleDecode(GROM, GCount, GByte) = eps
+     if gbLen(GROM) > 0 /\ at(GROM, 0) == GByte .
+  ceq gfxRleDecode(GROM, GCount, GByte) =
+     gfxRepeat(at(GROM, 1),
+       if at(GROM, 0) <= GCount then at(GROM, 0) else GCount fi) ∙
+     gfxRleDecode(drop(GROM, 2),
+       sd(GCount, if at(GROM, 0) <= GCount then at(GROM, 0) else GCount fi),
+       GByte)
+     if gbLen(GROM) >= 2 .
+  eq gfxRleDecode(GROM, GCount, GByte) = eps [owise] .
+
+  op gfxLzRef : GBStr Nat -> Nat .
+  ceq gfxLzRef(GData, GDistance) = at(GData, sd(gbLen(GData), GDistance))
+     if GDistance > 0 /\ GDistance <= gbLen(GData) .
+  eq gfxLzRef(GData, GDistance) = 0 [owise] .
+
+  op gfxLzCopy : GBStr Nat Nat -> GBStr .
+  eq gfxLzCopy(GData, GDistance, 0) = GData .
+  eq gfxLzCopy(GData, GDistance, GCount) =
+     gfxLzCopy(GData ∙ p(gfxLzRef(GData, GDistance)), GDistance,
+               sd(GCount, 1)) [owise] .
+
+  op gfxLzGo : GBStr GBStr Nat Nat Nat -> GBStr .
+  eq gfxLzGo(GInput, GData, GFlags, GBits, 0) = GData .
+  ceq gfxLzGo(GInput, GData, GFlags, 0, GCount) =
+     gfxLzGo(drop(GInput, 1), GData, at(GInput, 0), 8, GCount)
+     if GCount > 0 /\ gbLen(GInput) > 0 .
+  ceq gfxLzGo(GInput, GData, GFlags, GBits, GCount) =
+     gfxLzGo(drop(GInput, 1), GData ∙ p(at(GInput, 0)),
+             GFlags quo 2, sd(GBits, 1), sd(GCount, 1))
+     if GCount > 0 /\ GBits > 0 /\ (GFlags rem 2) == 1 /\
+        gbLen(GInput) > 0 .
+  ceq gfxLzGo(GInput, GData, GFlags, GBits, GCount) =
+     gfxLzGo(drop(GInput, 2),
+       gfxLzCopy(GData,
+         at(GInput, 0) + bits(at(GInput, 1), 4, 4) * 256 + 1,
+         if bits(at(GInput, 1), 0, 4) + 3 <= GCount
+         then bits(at(GInput, 1), 0, 4) + 3 else GCount fi),
+       GFlags quo 2, sd(GBits, 1),
+       sd(GCount, bits(at(GInput, 1), 0, 4) + 3))
+     if GCount > 0 /\ GBits > 0 /\ (GFlags rem 2) == 0 /\
+        gbLen(GInput) >= 2 .
+  eq gfxLzGo(GInput, GData, GFlags, GBits, GCount) = GData [owise] .
+
+  op gfxDecompress : GfxCompression GBStr Nat -> GBStr .
+  eq gfxDecompress(gfxCompRaw, GROM, GCount) = take(GROM, GCount) .
+  eq gfxDecompress(gfxCompRle8(GByte), GROM, GCount) =
+     gfxRleDecode(GROM, GCount, GByte) .
+  eq gfxDecompress(gfxCompLzss, GROM, GCount) =
+     gfxLzGo(GROM, eps, 0, 0, GCount) .
+
+  op gfxReadCompressed : GBStr Nat Nat Nat GfxCompression -> GBStr .
+  eq gfxReadCompressed(GROM, GStart, GEncoded, GDecoded, GCompression) =
+     gfxDecompress(GCompression, slice(GROM, GStart, GEncoded), GDecoded) .
+
+  op gfxCompressedRegion : GBStr String Nat Nat Nat GfxCompression -> GfxMapMeta .
+  *** name, physical start, encoded bytes, decoded limit; map fields are zero
+  eq gfxCompressedRegion(GROM, GNameText, GStart, GEncoded, GDecoded,
+                         GCompression) =
+     gfxMapMeta(GNameText, GStart, 0, GEncoded,
+                gbLen(gfxReadCompressed(GROM, GStart, GEncoded,
+                                        GDecoded, GCompression)), 0, 0) .
+
+  *** ==================================================================
+  *** 6. Complete graphics profile record
+  *** ==================================================================
+  op gfxProfile : String GfxLayout GBStr GfxMapMeta GfxCompression
+                  -> GfxProfile [ctor] .
+  op gfxProfileName : GfxProfile -> String .
+  op gfxProfileLayout : GfxProfile -> GfxLayout .
+  op gfxProfilePalette : GfxProfile -> GBStr .
+  op gfxProfileMap : GfxProfile -> GfxMapMeta .
+  op gfxProfileCompression : GfxProfile -> GfxCompression .
+  eq gfxProfileName(gfxProfile(GNameText, GLayout, GPalette, GMeta,
+                               GCompression)) = GNameText .
+  eq gfxProfileLayout(gfxProfile(GNameText, GLayout, GPalette, GMeta,
+                                 GCompression)) = GLayout .
+  eq gfxProfilePalette(gfxProfile(GNameText, GLayout, GPalette, GMeta,
+                                  GCompression)) = GPalette .
+  eq gfxProfileMap(gfxProfile(GNameText, GLayout, GPalette, GMeta,
+                              GCompression)) = GMeta .
+  eq gfxProfileCompression(gfxProfile(GNameText, GLayout, GPalette, GMeta,
+                                      GCompression)) = GCompression .
+
+  op gfxProfileTiles : GBStr GfxProfile -> String .
+  eq gfxProfileTiles(GROM, GProfile) =
+     gfxDumpLayout(GROM, gfxProfileLayout(GProfile)) .
+
+endfm

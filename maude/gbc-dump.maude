@@ -1,0 +1,474 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-dump.maude
+***
+***  Конфигурируемый дампер строк в TSV.
+***
+***  У Game Boy / Game Boy Color нет единого формата строк: таблица кодов,
+***  терминатор, управляющие коды и указатели зависят от конкретной игры.
+***  Этот модуль поэтому не сканирует ROM на ASCII/00/FF, а получает явный
+***  профиль игры от вызывающей стороны.
+***
+***  Профиль поддерживает:
+***    * однобайтные и многобайтные table entries (DTE/MTE/dictionary);
+***    * управляющие коды с заданным числом байт-операндов;
+***    * терминаторы из нескольких байт;
+***    * фиксированную длину записи или предел для terminated-record;
+***    * абсолютные, base-relative и bank-relative указатели;
+***    * указатели шириной 1..4 байта, little-endian или big-endian;
+***    * TSV с optional translation column.
+***
+***  TSV:
+***    address -- физический file offset строки, 0x + 8 hex digits;
+***    length  -- число encoded bytes, включая найденный terminator;
+***    text    -- decoded text; tabs/newlines/backslashes escaped;
+***    translation -- optional, empty when the address has no translation.
+***
+******************************************************************************
+
+load gbc-romtext.maude .
+
+fmod GBC-DUMP is
+  protecting GBC-ROMTEXT .
+
+  *** ==================================================================
+  *** 1. Configurable token table: literal/MTE/DTE and control codes
+  *** ==================================================================
+  sort DToken DTable .
+  subsort DToken < DTable .
+
+  op dtnil : -> DTable [ctor] .
+  op _dcat_ : DTable DTable -> DTable [ctor assoc id: dtnil prec 43] .
+
+  *** dt(Key, Text): Key may contain one or more bytes.  A one-byte entry
+  *** is the ordinary table entry or a DTE/dictionary expansion.
+  op dt : GBStr String -> DToken [ctor] .
+
+  *** dctrl(Key, OperandBytes, Tag): consume Key and OperandBytes and render
+  *** Tag followed by [hex operands].  This keeps unknown command arguments
+  *** visible instead of silently treating them as characters.
+  op dctrl : GBStr Nat String -> DToken [ctor] .
+  op dnone : -> DToken [ctor] .
+
+  op dKey : DToken -> GBStr .
+  op dOperand : DToken -> Nat .
+  op dText : DToken -> String .
+  op dIsControl : DToken -> Bool .
+  eq dKey(dt(Key, X)) = Key .
+  eq dKey(dctrl(Key, N, X)) = Key .
+  eq dKey(dnone) = eps .
+  eq dOperand(dt(Key, X)) = 0 .
+  eq dOperand(dctrl(Key, N, X)) = N .
+  eq dOperand(dnone) = 0 .
+  eq dText(dt(Key, X)) = X .
+  eq dText(dctrl(Key, N, X)) = X .
+  eq dText(dnone) = "" .
+  eq dIsControl(dt(Key, X)) = false .
+  eq dIsControl(dctrl(Key, N, X)) = true .
+  eq dIsControl(dnone) = false .
+
+  *** Convert the existing one-byte Table into a dump table.  Multi-byte
+  *** entries are written directly with dt(parseHex("..."), "...").
+  vars S R Key Rest : GBStr .
+  vars X Y : String .
+  vars N M K L A B I Count Bank Ptr Width Base Limit Stop BO AO : Nat .
+  var Tab : Table .
+  var DT DU : DTable .
+  vars Tok UTok : DToken .
+  var ROM : GBStr .
+  var Terms : DTerms .
+  var Trans : DTranslation .
+  var Fmt : DFormat .
+  var Profile : DProfile .
+  var Scheme : DPointer .
+  var Include : Bool .
+
+  op dtableFrom : Table -> DTable .
+  eq dtableFrom(tnil) = dtnil .
+  eq dtableFrom(tent(N, X) ⁏ Tab) = dt(p(N), X) dcat dtableFrom(Tab) .
+
+  op dTokenValid : GBStr DToken -> Bool .
+  eq dTokenValid(S, dnone) = false .
+  ceq dTokenValid(S, dt(Key, X)) = true
+     if gbLen(Key) > 0 /\ startsWith(S, Key) .
+  ceq dTokenValid(S, dctrl(Key, N, X)) = true
+     if gbLen(Key) > 0 /\ startsWith(S, Key) /\
+        gbLen(S) >= gbLen(Key) + N .
+  eq dTokenValid(S, Tok) = false [owise] .
+
+  *** Choose a valid token with the longest key.  Ties keep the first table
+  *** entry, which makes an explicit profile deterministic.
+  op dChoose : GBStr DToken DToken -> DToken .
+  ceq dChoose(S, Tok, UTok) = Tok
+     if dTokenValid(S, Tok) /\ dTokenValid(S, UTok) == false .
+  ceq dChoose(S, Tok, UTok) = UTok
+     if dTokenValid(S, Tok) == false /\ dTokenValid(S, UTok) .
+  ceq dChoose(S, Tok, UTok) = Tok
+     if dTokenValid(S, Tok) /\ dTokenValid(S, UTok) /\
+        gbLen(dKey(Tok)) >= gbLen(dKey(UTok)) .
+  eq dChoose(S, Tok, UTok) = UTok [owise] .
+
+  op dBest : GBStr DTable -> DToken .
+  eq dBest(S, dtnil) = dnone .
+  eq dBest(S, dt(Key, X) dcat DT) =
+     dChoose(S, dt(Key, X), dBest(S, DT)) .
+  eq dBest(S, dctrl(Key, N, X) dcat DT) =
+     dChoose(S, dctrl(Key, N, X), dBest(S, DT)) .
+
+  *** The control suffix is present only when the command has operands.
+  op dControlSuffix : GBStr Nat -> String .
+  eq dControlSuffix(S, 0) = "" .
+  eq dControlSuffix(S, s(N)) = "[" + dump(take(S, s(N))) + "]" .
+
+  op dRender : DToken GBStr DTable -> String .
+  eq dRender(dt(Key, X), S, DT) =
+     X + dDecode(drop(S, gbLen(Key)), DT) .
+  eq dRender(dctrl(Key, N, X), S, DT) =
+     X + dControlSuffix(drop(S, gbLen(Key)), N) +
+     dDecode(drop(S, gbLen(Key) + N), DT) .
+  eq dRender(dnone, S, DT) = "" .
+
+  *** Strict decoded representation: an unknown byte is retained as <hh>.
+  op dDecode : GBStr DTable -> String .
+  eq dDecode(eps, DT) = "" .
+  ceq dDecode(S, DT) = dRender(dBest(S, DT), S, DT)
+     if dTokenValid(S, dBest(S, DT)) .
+  ceq dDecode(p(N) ∙ Rest, DT) =
+     "<" + hex(N) + ">" + dDecode(Rest, DT)
+     if dTokenValid(p(N) ∙ Rest, dBest(p(N) ∙ Rest, DT)) == false .
+
+  *** ==================================================================
+  *** 2. Terminator list and record format
+  *** ==================================================================
+  sort DTerms DFormat DRead .
+
+  op dtermNil : -> DTerms [ctor] .
+  op dterm : GBStr DTerms -> DTerms [ctor] .
+
+  *** Longest matching terminator wins. Empty keys are never terminators.
+  op dMax : Nat Nat -> Nat .
+  ceq dMax(N, M) = N if N >= M .
+  ceq dMax(N, M) = M if N < M .
+
+  op dTermLen : GBStr DTerms -> Nat .
+  eq dTermLen(S, dtermNil) = 0 .
+  ceq dTermLen(S, dterm(Key, Terms)) =
+     dMax(gbLen(Key), dTermLen(S, Terms))
+     if gbLen(Key) > 0 /\ startsWith(S, Key) .
+  eq dTermLen(S, dterm(Key, Terms)) = dTermLen(S, Terms) [owise] .
+
+  *** dTerminated(Terms, MaxBytes): stop at a matching terminator or at
+  *** MaxBytes.  MaxBytes is explicit so a malformed string cannot run over
+  *** the whole ROM; use dFixed(N) for records without a terminator.
+  op dTerminated : DTerms Nat -> DFormat [ctor] .
+  op dFixed : Nat -> DFormat [ctor] .
+
+  op dread : GBStr -> DRead [ctor] .
+  op dReadBody : DRead -> GBStr .
+  eq dReadBody(dread(S)) = S .
+
+  op dScanStep : GBStr DRead -> DRead .
+  eq dScanStep(p(N), dread(S)) = dread(p(N) ∙ S) .
+
+  op dScan : GBStr DTerms Nat -> DRead .
+  eq dScan(eps, Terms, Limit) = dread(eps) .
+  eq dScan(S, Terms, 0) = dread(eps) .
+  ceq dScan(S, Terms, Limit) = dread(eps)
+     if Limit > 0 /\ dTermLen(S, Terms) > 0 /\
+        dTermLen(S, Terms) <= Limit .
+  ceq dScan(p(N) ∙ Rest, Terms, s(Limit)) =
+     dScanStep(p(N), dScan(Rest, Terms, Limit))
+     if dTermLen(p(N) ∙ Rest, Terms) == 0 .
+  ceq dScan(p(N) ∙ Rest, Terms, s(Limit)) =
+     dScanStep(p(N), dScan(Rest, Terms, Limit))
+     if dTermLen(p(N) ∙ Rest, Terms) > s(Limit) .
+
+  op dContent : GBStr DFormat -> GBStr .
+  eq dContent(S, dFixed(N)) = take(S, N) .
+  eq dContent(S, dTerminated(Terms, Limit)) =
+     dReadBody(dScan(S, Terms, Limit)) .
+
+  *** Number of encoded bytes consumed by one record. For a terminated
+  *** format the terminator itself is included; for a missing terminator the
+  *** consumed length is the available content up to MaxBytes.
+  op dTerminatedLength : GBStr DTerms Nat -> Nat .
+  ceq dTerminatedLength(S, Terms, Limit) =
+     gbLen(dContent(S, dTerminated(Terms, Limit))) +
+     dTermLen(drop(S, gbLen(dContent(S, dTerminated(Terms, Limit)))), Terms)
+     if gbLen(dContent(S, dTerminated(Terms, Limit))) < Limit .
+  ceq dTerminatedLength(S, Terms, Limit) =
+     gbLen(dContent(S, dTerminated(Terms, Limit)))
+     if gbLen(dContent(S, dTerminated(Terms, Limit))) >= Limit .
+
+  op dReadLength : GBStr DFormat -> Nat .
+  eq dReadLength(S, dFixed(N)) = gbLen(take(S, N)) .
+  eq dReadLength(S, dTerminated(Terms, Limit)) =
+     dTerminatedLength(S, Terms, Limit) .
+
+  op dReadText : GBStr DTable DFormat -> String .
+  eq dReadText(S, DT, Fmt) = dDecode(dContent(S, Fmt), DT) .
+
+  op dFormatValid : DFormat -> Bool .
+  ceq dFormatValid(dFixed(N)) = true if N > 0 .
+  ceq dFormatValid(dTerminated(Terms, Limit)) = true if Limit > 0 .
+  eq dFormatValid(Fmt) = false [owise] .
+
+  *** ==================================================================
+  *** 3. Optional translations and TSV rows
+  *** ==================================================================
+  sort DTranslation DumpRow .
+
+  op dtransNil : -> DTranslation [ctor] .
+  op dtrans : Nat String DTranslation -> DTranslation [ctor] .
+  op dtransFind : DTranslation Nat -> String .
+  eq dtransFind(dtransNil, A) = "" .
+  eq dtransFind(dtrans(A, X, Trans), A) = X .
+  eq dtransFind(dtrans(B, X, Trans), A) = dtransFind(Trans, A) [owise] .
+
+  op drow : Nat Nat String String -> DumpRow [ctor] .
+
+  *** Keep each decoded value on one TSV line. Unknown bytes are already
+  *** represented with angle brackets; control operands are hex escaped.
+  op tsvEscape : String -> String .
+  eq tsvEscape("") = "" .
+  ceq tsvEscape(X) = char(92) + "t" +
+                     tsvEscape(substr(X, 1, length(X)))
+     if substr(X, 0, 1) == char(9) .
+  ceq tsvEscape(X) = char(92) + "n" +
+                     tsvEscape(substr(X, 1, length(X)))
+     if substr(X, 0, 1) == char(10) .
+  ceq tsvEscape(X) = char(92) + "r" +
+                     tsvEscape(substr(X, 1, length(X)))
+     if substr(X, 0, 1) == char(13) .
+  ceq tsvEscape(X) = char(92) + char(92) +
+                     tsvEscape(substr(X, 1, length(X)))
+     if substr(X, 0, 1) == char(92) .
+  eq tsvEscape(X) = substr(X, 0, 1) +
+                    tsvEscape(substr(X, 1, length(X))) [owise] .
+
+  op tsvHeader : Bool -> String .
+  eq tsvHeader(false) = "address" + char(9) + "length" + char(9) +
+                        "text" + char(10) .
+  eq tsvHeader(true) = "address" + char(9) + "length" + char(9) +
+                       "text" + char(9) + "translation" + char(10) .
+
+  op drowTsv : DumpRow Bool -> String .
+  eq drowTsv(drow(A, N, X, Y), false) =
+     "0x" + hex8(A) + char(9) + string(N, 10) + char(9) +
+     tsvEscape(X) + char(10) .
+  eq drowTsv(drow(A, N, X, Y), true) =
+     "0x" + hex8(A) + char(9) + string(N, 10) + char(9) +
+     tsvEscape(X) + char(9) + tsvEscape(Y) + char(10) .
+
+  *** ==================================================================
+  *** 4. Profiles and physical-address pointer schemes
+  *** ==================================================================
+  sort DProfile DPointer DPtrResult .
+
+  op dprofile : String DTable DFormat DTranslation -> DProfile [ctor] .
+  op profileName : DProfile -> String .
+  op profileTable : DProfile -> DTable .
+  op profileFormat : DProfile -> DFormat .
+  op profileTranslations : DProfile -> DTranslation .
+  eq profileName(dprofile(X, DT, Fmt, Trans)) = X .
+  eq profileTable(dprofile(X, DT, Fmt, Trans)) = DT .
+  eq profileFormat(dprofile(X, DT, Fmt, Trans)) = Fmt .
+  eq profileTranslations(dprofile(X, DT, Fmt, Trans)) = Trans .
+
+  *** Pointer descriptors: width is 1..4 bytes.  Bank-relative pointers
+  *** are CPU addresses in 0x4000..0x7fff and use the selected bank.
+  *** Base-relative pointers add Base to the decoded numeric value.
+  op dptrAbsLE : Nat -> DPointer [ctor] .
+  op dptrAbsBE : Nat -> DPointer [ctor] .
+  op dptrBankLE : Nat Nat -> DPointer [ctor] .
+  op dptrBankBE : Nat Nat -> DPointer [ctor] .
+  op dptrBaseLE : Nat Nat -> DPointer [ctor] .
+  op dptrBaseBE : Nat Nat -> DPointer [ctor] .
+
+  *** Split pointer records are three bytes wide.  The first argument is
+  *** the byte offset of the bank number and the second is the byte offset
+  *** of the two-byte CPU address (0/1 or 1/0 are the usual layouts).
+  op dptrSplitLE : Nat Nat -> DPointer [ctor] .
+  op dptrSplitBE : Nat Nat -> DPointer [ctor] .
+
+  op dPtrWidth : DPointer -> Nat .
+  eq dPtrWidth(dptrAbsLE(N)) = N .
+  eq dPtrWidth(dptrAbsBE(N)) = N .
+  eq dPtrWidth(dptrBankLE(B, N)) = N .
+  eq dPtrWidth(dptrBankBE(B, N)) = N .
+  eq dPtrWidth(dptrBaseLE(B, N)) = N .
+  eq dPtrWidth(dptrBaseBE(B, N)) = N .
+  eq dPtrWidth(dptrSplitLE(B, N)) = 3 .
+  eq dPtrWidth(dptrSplitBE(B, N)) = 3 .
+
+  op dWidthValid : Nat -> Bool .
+  ceq dWidthValid(N) = true if N > 0 /\ N <= 4 .
+  eq dWidthValid(N) = false [owise] .
+
+  op dFieldValid : GBStr Nat Nat -> Bool .
+  ceq dFieldValid(ROM, Ptr, Width) = true
+     if dWidthValid(Width) /\ Ptr + Width <= gbLen(ROM) .
+  eq dFieldValid(ROM, Ptr, Width) = false [owise] .
+
+  op dSplitValid : Nat Nat -> Bool .
+  ceq dSplitValid(BO, AO) = true
+     if BO < 3 /\ AO < 3 /\ BO =/= AO /\ AO + 2 <= 3 .
+  eq dSplitValid(BO, AO) = false [owise] .
+
+  op dSplitBank : GBStr Nat Nat -> Nat .
+  eq dSplitBank(ROM, Ptr, BO) = at(ROM, Ptr + BO) .
+
+  op dSplitAddrLE : GBStr Nat Nat -> Nat .
+  eq dSplitAddrLE(ROM, Ptr, AO) = wordLE(ROM, Ptr + AO) .
+
+  op dSplitAddrBE : GBStr Nat Nat -> Nat .
+  eq dSplitAddrBE(ROM, Ptr, AO) = wordBE(ROM, Ptr + AO) .
+
+  op dNumLE : GBStr Nat -> Nat .
+  eq dNumLE(S, 0) = 0 .
+  eq dNumLE(eps, s(N)) = 0 .
+  eq dNumLE(p(K) ∙ Rest, s(N)) = K + 256 * dNumLE(Rest, N) .
+
+  op dNumBEAux : GBStr Nat Nat -> Nat .
+  eq dNumBEAux(S, 0, A) = A .
+  eq dNumBEAux(eps, s(N), A) = dNumBEAux(eps, N, A * 256) .
+  eq dNumBEAux(p(K) ∙ Rest, s(N), A) =
+     dNumBEAux(Rest, N, A * 256 + K) .
+
+  op dNumBE : GBStr Nat -> Nat .
+  eq dNumBE(S, N) = dNumBEAux(S, N, 0) .
+
+  op dPtrValue : GBStr Nat DPointer -> Nat .
+  eq dPtrValue(ROM, Ptr, dptrAbsLE(Width)) =
+     dNumLE(slice(ROM, Ptr, Width), Width) .
+  eq dPtrValue(ROM, Ptr, dptrAbsBE(Width)) =
+     dNumBE(slice(ROM, Ptr, Width), Width) .
+  eq dPtrValue(ROM, Ptr, dptrBankLE(B, Width)) =
+     dNumLE(slice(ROM, Ptr, Width), Width) .
+  eq dPtrValue(ROM, Ptr, dptrBankBE(B, Width)) =
+     dNumBE(slice(ROM, Ptr, Width), Width) .
+  eq dPtrValue(ROM, Ptr, dptrBaseLE(Base, Width)) =
+     dNumLE(slice(ROM, Ptr, Width), Width) .
+  eq dPtrValue(ROM, Ptr, dptrBaseBE(Base, Width)) =
+     dNumBE(slice(ROM, Ptr, Width), Width) .
+  eq dPtrValue(ROM, Ptr, dptrSplitLE(BO, AO)) =
+     dSplitAddrLE(ROM, Ptr, AO) .
+  eq dPtrValue(ROM, Ptr, dptrSplitBE(BO, AO)) =
+     dSplitAddrBE(ROM, Ptr, AO) .
+
+  op dptrOk : Nat -> DPtrResult [ctor] .
+  op dptrBad : -> DPtrResult [ctor] .
+
+  op dPtrResolve : GBStr Nat DPointer -> DPtrResult .
+  ceq dPtrResolve(ROM, Ptr, dptrAbsLE(Width)) =
+     dptrOk(dPtrValue(ROM, Ptr, dptrAbsLE(Width)))
+     if dFieldValid(ROM, Ptr, Width) /\
+        dPtrValue(ROM, Ptr, dptrAbsLE(Width)) < gbLen(ROM) .
+  ceq dPtrResolve(ROM, Ptr, dptrAbsBE(Width)) =
+     dptrOk(dPtrValue(ROM, Ptr, dptrAbsBE(Width)))
+     if dFieldValid(ROM, Ptr, Width) /\
+        dPtrValue(ROM, Ptr, dptrAbsBE(Width)) < gbLen(ROM) .
+  ceq dPtrResolve(ROM, Ptr, dptrBaseLE(Base, Width)) =
+     dptrOk(Base + dPtrValue(ROM, Ptr, dptrBaseLE(Base, Width)))
+     if dFieldValid(ROM, Ptr, Width) /\
+        Base + dPtrValue(ROM, Ptr, dptrBaseLE(Base, Width)) < gbLen(ROM) .
+  ceq dPtrResolve(ROM, Ptr, dptrBaseBE(Base, Width)) =
+     dptrOk(Base + dPtrValue(ROM, Ptr, dptrBaseBE(Base, Width)))
+     if dFieldValid(ROM, Ptr, Width) /\
+        Base + dPtrValue(ROM, Ptr, dptrBaseBE(Base, Width)) < gbLen(ROM) .
+  ceq dPtrResolve(ROM, Ptr, dptrBankLE(Bank, Width)) =
+     dptrOk(bankBase(Bank) +
+            sd(dPtrValue(ROM, Ptr, dptrBankLE(Bank, Width)), 16384))
+     if dFieldValid(ROM, Ptr, Width) /\
+        dPtrValue(ROM, Ptr, dptrBankLE(Bank, Width)) >= 16384 /\
+        dPtrValue(ROM, Ptr, dptrBankLE(Bank, Width)) <= 32767 /\
+        bankBase(Bank) +
+        sd(dPtrValue(ROM, Ptr, dptrBankLE(Bank, Width)), 16384) < gbLen(ROM) .
+  ceq dPtrResolve(ROM, Ptr, dptrBankBE(Bank, Width)) =
+     dptrOk(bankBase(Bank) +
+            sd(dPtrValue(ROM, Ptr, dptrBankBE(Bank, Width)), 16384))
+     if dFieldValid(ROM, Ptr, Width) /\
+        dPtrValue(ROM, Ptr, dptrBankBE(Bank, Width)) >= 16384 /\
+        dPtrValue(ROM, Ptr, dptrBankBE(Bank, Width)) <= 32767 /\
+        bankBase(Bank) +
+        sd(dPtrValue(ROM, Ptr, dptrBankBE(Bank, Width)), 16384) < gbLen(ROM) .
+  ceq dPtrResolve(ROM, Ptr, dptrSplitLE(BO, AO)) =
+     dptrOk(bankBase(dSplitBank(ROM, Ptr, BO)) +
+            sd(dSplitAddrLE(ROM, Ptr, AO), 16384))
+     if dSplitValid(BO, AO) /\ dFieldValid(ROM, Ptr, 3) /\
+        dSplitAddrLE(ROM, Ptr, AO) >= 16384 /\
+        dSplitAddrLE(ROM, Ptr, AO) <= 32767 /\
+        bankBase(dSplitBank(ROM, Ptr, BO)) +
+        sd(dSplitAddrLE(ROM, Ptr, AO), 16384) < gbLen(ROM) .
+  ceq dPtrResolve(ROM, Ptr, dptrSplitBE(BO, AO)) =
+     dptrOk(bankBase(dSplitBank(ROM, Ptr, BO)) +
+            sd(dSplitAddrBE(ROM, Ptr, AO), 16384))
+     if dSplitValid(BO, AO) /\ dFieldValid(ROM, Ptr, 3) /\
+        dSplitAddrBE(ROM, Ptr, AO) >= 16384 /\
+        dSplitAddrBE(ROM, Ptr, AO) <= 32767 /\
+        bankBase(dSplitBank(ROM, Ptr, BO)) +
+        sd(dSplitAddrBE(ROM, Ptr, AO), 16384) < gbLen(ROM) .
+  eq dPtrResolve(ROM, Ptr, Scheme) = dptrBad [owise] .
+
+  *** One row by direct physical address.
+  op drowAt : GBStr Nat DTable DFormat DTranslation -> DumpRow .
+  eq drowAt(ROM, A, DT, Fmt, Trans) =
+     drow(A, dReadLength(drop(ROM, A), Fmt),
+          dReadText(drop(ROM, A), DT, Fmt),
+          dtransFind(Trans, A)) .
+
+  *** One row through a configured pointer field.
+  op drowPtrResult : GBStr Nat DPtrResult DTable DFormat DTranslation -> DumpRow .
+  eq drowPtrResult(ROM, Ptr, dptrOk(A), DT, Fmt, Trans) =
+     drowAt(ROM, A, DT, Fmt, Trans) .
+  eq drowPtrResult(ROM, Ptr, dptrBad, DT, Fmt, Trans) =
+     drow(Ptr, 0, "<INVALID-POINTER>", "") .
+
+  op drowPtr : GBStr Nat DPointer DTable DFormat DTranslation -> DumpRow .
+  eq drowPtr(ROM, Ptr, Scheme, DT, Fmt, Trans) =
+     drowPtrResult(ROM, Ptr, dPtrResolve(ROM, Ptr, Scheme), DT, Fmt, Trans) .
+
+  op drowsPtr : GBStr Nat Nat Nat DPointer DTable DFormat DTranslation Bool -> String .
+  eq drowsPtr(ROM, Ptr, I, 0, Scheme, DT, Fmt, Trans, Include) = "" .
+  eq drowsPtr(ROM, Ptr, I, Count, Scheme, DT, Fmt, Trans, Include) =
+     drowTsv(drowPtr(ROM, Ptr + I * dPtrWidth(Scheme), Scheme,
+                      DT, Fmt, Trans), Include) +
+     drowsPtr(ROM, Ptr, s(I), sd(Count, 1), Scheme, DT, Fmt, Trans, Include)
+     [owise] .
+
+  op dumpPointers : GBStr Nat Nat DPointer DTable DFormat DTranslation Bool -> String .
+  eq dumpPointers(ROM, Ptr, Count, Scheme, DT, Fmt, Trans, Include) =
+     tsvHeader(Include) +
+     drowsPtr(ROM, Ptr, 0, Count, Scheme, DT, Fmt, Trans, Include) .
+
+  *** Sequential region dump.  It is intentionally separate from pointer
+  *** traversal: a region must already be known to contain records.
+  op drowsRegion : GBStr Nat Nat DTable DFormat DTranslation Bool -> String .
+  ceq drowsRegion(ROM, A, Stop, DT, Fmt, Trans, Include) = ""
+     if A >= Stop .
+  ceq drowsRegion(ROM, A, Stop, DT, Fmt, Trans, Include) = ""
+     if A < Stop /\ dReadLength(drop(ROM, A), Fmt) == 0 .
+  ceq drowsRegion(ROM, A, Stop, DT, Fmt, Trans, Include) =
+     drowTsv(drowAt(ROM, A, DT, Fmt, Trans), Include) +
+     drowsRegion(ROM,
+                 A + dReadLength(drop(ROM, A), Fmt), Stop,
+                 DT, Fmt, Trans, Include)
+     if A < Stop /\ dReadLength(drop(ROM, A), Fmt) > 0 .
+
+  op dumpRegion : GBStr Nat Nat DTable DFormat DTranslation Bool -> String .
+  eq dumpRegion(ROM, A, Stop, DT, Fmt, Trans, Include) =
+     tsvHeader(Include) +
+     drowsRegion(ROM, A, Stop, DT, Fmt, Trans, Include) .
+
+  *** Profile wrappers keep the game-specific configuration in one value.
+  op dumpProfileRegion : GBStr Nat Nat DProfile Bool -> String .
+  eq dumpProfileRegion(ROM, A, Stop, Profile, Include) =
+     dumpRegion(ROM, A, Stop, profileTable(Profile),
+                profileFormat(Profile), profileTranslations(Profile), Include) .
+
+  op dumpProfilePointers : GBStr Nat Nat DPointer DProfile Bool -> String .
+  eq dumpProfilePointers(ROM, Ptr, Count, Scheme, Profile, Include) =
+     dumpPointers(ROM, Ptr, Count, Scheme, profileTable(Profile),
+                  profileFormat(Profile), profileTranslations(Profile), Include) .
+
+endfm

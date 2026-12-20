@@ -1,0 +1,390 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-gfx-dump.maude
+***
+***  Конфигурируемый дампер графики и PNG-рендерер.
+***
+***  Нативная графика GB/GBC не является «картинкой в ROM»: аппаратный
+***  формат — 8x8 tile, 2bpp, 16 bytes, а tile map, CGB attribute map,
+***  palette and compression are game-specific. Поэтому формат и layout
+***  задаются явно.
+***
+***  Поддерживаются:
+***    * planar 1/2/4/8bpp с настраиваемыми rowStride/planeStride;
+***    * packed 1/2/4/8bpp;
+***    * direct tile TSV dump с raw bytes и pixel indices;
+***    * CGB tile maps: bank, X/Y flip, palette index, priority byte;
+***    * PPM/PNG output with integer nearest-neighbour pixel-perfect scaling;
+***    * PNG is encoded here with stored DEFLATE blocks, no Python/library
+***      dependency is required.
+***
+******************************************************************************
+
+load gbc-gfx.maude .
+load gbc-dump.maude .
+
+fmod GBC-GFX-DUMP is
+  protecting GBC-GFX .
+  protecting GBC-DUMP .
+
+  sort GfxFormat GfxImage GfxDumpRow .
+
+  *** A planar tile: bpp, width, height, bytes between rows of one tile,
+  *** bytes between consecutive bitplanes.  Native GB 2bpp is
+  *** gfxPlanar(2, 8, 8, 2, 1).  Four contiguous planes are
+  *** gfxPlanar(4, 8, 8, 1, 8).
+  op gfxPlanar : Nat Nat Nat Nat Nat -> GfxFormat [ctor] .
+
+  *** A packed tile: bpp, width, height, bytes between rows.  For example,
+  *** packed 4bpp 8x8 is gfxPacked(4, 8, 8, 4).
+  op gfxPacked : Nat Nat Nat Nat -> GfxFormat [ctor] .
+
+  vars S R T U ROM AM Palette M : GBStr .
+  vars N I K L X Y W H Bpp RowStride PlaneStride Plane Cols Rows Count : Nat .
+  vars Start Index Addr Scale Attr MapVal TileVal Colors Pix A B : Nat .
+  vars Name Text Raw Pixels : String .
+  var Fmt : GfxFormat .
+  var Img : GfxImage .
+
+  *** ==================================================================
+  *** 1. Format helpers and pixel access
+  *** ==================================================================
+  op gfxPlaneBytes : Nat -> Nat .
+  eq gfxPlaneBytes(W) = (W + 7) quo 8 .
+
+  op gfxFormatBpp : GfxFormat -> Nat .
+  eq gfxFormatBpp(gfxPlanar(Bpp, W, H, RowStride, PlaneStride)) = Bpp .
+  eq gfxFormatBpp(gfxPacked(Bpp, W, H, RowStride)) = Bpp .
+
+  op gfxFormatWidth : GfxFormat -> Nat .
+  eq gfxFormatWidth(gfxPlanar(Bpp, W, H, RowStride, PlaneStride)) = W .
+  eq gfxFormatWidth(gfxPacked(Bpp, W, H, RowStride)) = W .
+
+  op gfxFormatHeight : GfxFormat -> Nat .
+  eq gfxFormatHeight(gfxPlanar(Bpp, W, H, RowStride, PlaneStride)) = H .
+  eq gfxFormatHeight(gfxPacked(Bpp, W, H, RowStride)) = H .
+
+  op gfxFormatValid : GfxFormat -> Bool .
+  ceq gfxFormatValid(gfxPlanar(Bpp, W, H, RowStride, PlaneStride)) = true
+     if Bpp > 0 /\ Bpp <= 8 /\ W > 0 /\ H > 0 /\
+        RowStride >= gfxPlaneBytes(W) /\
+        PlaneStride >= gfxPlaneBytes(W) .
+  ceq gfxFormatValid(gfxPacked(Bpp, W, H, RowStride)) = true
+     if Bpp > 0 /\ Bpp <= 8 /\ W > 0 /\ H > 0 /\
+        (W * Bpp + 7) quo 8 <= RowStride .
+  eq gfxFormatValid(Fmt) = false [owise] .
+
+  op gfxTileBytes : GfxFormat -> Nat .
+  eq gfxTileBytes(gfxPlanar(Bpp, W, H, RowStride, PlaneStride)) =
+     sd(H, 1) * RowStride + sd(Bpp, 1) * PlaneStride + gfxPlaneBytes(W) .
+  eq gfxTileBytes(gfxPacked(Bpp, W, H, RowStride)) = H * RowStride .
+
+  op gfxTile : GBStr GfxFormat Nat -> GBStr .
+  eq gfxTile(S, Fmt, Index) =
+     slice(S, Index * gfxTileBytes(Fmt), gfxTileBytes(Fmt)) .
+
+  op gfxPlanarPixelGo : GBStr Nat Nat Nat Nat Nat Nat Nat -> Nat .
+  *** data bpp width rowStride planeStride x y plane
+  eq gfxPlanarPixelGo(S, Bpp, W, RowStride, PlaneStride, X, Y, Plane) =
+     0 [owise] .
+  ceq gfxPlanarPixelGo(S, Bpp, W, RowStride, PlaneStride, X, Y, Plane) =
+     bits(at(S, Y * RowStride + Plane * PlaneStride + (X quo 8)),
+          sd(7, X rem 8), 1) * pow2b(Plane)
+     if Plane < Bpp /\ X < W .
+
+  op gfxPlanarPixel : GBStr GfxFormat Nat Nat -> Nat .
+  ceq gfxPlanarPixel(S, gfxPlanar(Bpp, W, H, RowStride, PlaneStride), X, Y) =
+     gfxPlanarPixelGo(S, Bpp, W, RowStride, PlaneStride, X, Y, 0) +
+     gfxPlanarPixelGo(S, Bpp, W, RowStride, PlaneStride, X, Y, 1) +
+     gfxPlanarPixelGo(S, Bpp, W, RowStride, PlaneStride, X, Y, 2) +
+     gfxPlanarPixelGo(S, Bpp, W, RowStride, PlaneStride, X, Y, 3)
+     if gfxFormatValid(gfxPlanar(Bpp, W, H, RowStride, PlaneStride)) /\
+        X < W /\ Y < H .
+  eq gfxPlanarPixel(S, Fmt, X, Y) = 0 [owise] .
+
+  op gfxPackedPixel : GBStr Nat Nat Nat Nat Nat Nat Nat -> Nat .
+  *** data bpp width height rowStride x y
+  ceq gfxPackedPixel(S, Bpp, W, H, RowStride, X, Y, N) =
+     bits(at(S, Y * RowStride + ((X * Bpp) quo 8)),
+          sd(sd(8, Bpp), (X * Bpp) rem 8), Bpp)
+     if N == 0 /\ X < W /\ Y < H .
+  eq gfxPackedPixel(S, Bpp, W, H, RowStride, X, Y, N) = 0 [owise] .
+
+  op gfxPackedPixelAt : GBStr GfxFormat Nat Nat -> Nat .
+  ceq gfxPackedPixelAt(S, gfxPacked(Bpp, W, H, RowStride), X, Y) =
+     gfxPackedPixel(S, Bpp, W, H, RowStride, X, Y, 0)
+     if gfxFormatValid(gfxPacked(Bpp, W, H, RowStride)) .
+  eq gfxPackedPixelAt(S, Fmt, X, Y) = 0 [owise] .
+
+  op gfxPixelAt : GBStr GfxFormat Nat Nat -> Nat .
+  eq gfxPixelAt(S, gfxPlanar(Bpp, W, H, RowStride, PlaneStride), X, Y) =
+     gfxPlanarPixel(S, gfxPlanar(Bpp, W, H, RowStride, PlaneStride), X, Y) .
+  eq gfxPixelAt(S, gfxPacked(Bpp, W, H, RowStride), X, Y) =
+     gfxPackedPixelAt(S, gfxPacked(Bpp, W, H, RowStride), X, Y) .
+
+  op gfxPixelToken : Nat -> String .
+  eq gfxPixelToken(N) = hex(N) .
+
+  op gfxPixelRowGo : GBStr GfxFormat Nat Nat Nat -> String .
+  eq gfxPixelRowGo(S, Fmt, Y, X, W) =
+     if X >= W then ""
+     else gfxPixelToken(gfxPixelAt(S, Fmt, X, Y)) +
+          (if s(X) >= W then "" else " " fi) +
+          gfxPixelRowGo(S, Fmt, Y, s(X), W)
+     fi .
+
+  op gfxPixelRow : GBStr GfxFormat Nat Nat -> String .
+  eq gfxPixelRow(S, Fmt, Y, W) = gfxPixelRowGo(S, Fmt, Y, 0, W) .
+
+  *** Pixel indices separated by spaces; rows separated by '/'.
+  op gfxPixelRows : GBStr GfxFormat Nat Nat -> String .
+  eq gfxPixelRows(S, Fmt, Y, H) =
+     if Y >= H then ""
+     else gfxPixelRow(S, Fmt, Y, gfxFormatWidth(Fmt)) +
+          (if s(Y) >= H then "" else "/" fi) +
+          gfxPixelRows(S, Fmt, s(Y), H)
+     fi .
+
+  *** A simpler alias used by TSV and kept as a public row primitive.
+  op gfxRowPixels : GBStr GfxFormat Nat Nat -> String .
+  eq gfxRowPixels(S, Fmt, Y, X) =
+     if X >= gfxFormatWidth(Fmt) then ""
+     else gfxPixelToken(gfxPixelAt(S, Fmt, X, Y)) +
+          (if s(X) >= gfxFormatWidth(Fmt) then "" else " " fi) +
+          gfxRowPixels(S, Fmt, Y, s(X))
+     fi .
+
+  op gfxPixels : GBStr GfxFormat Nat -> String .
+  eq gfxPixels(S, Fmt, Y) =
+     gfxPixelRows(S, Fmt, Y, gfxFormatHeight(Fmt)) .
+
+  *** ==================================================================
+  *** 2. Direct tile TSV
+  *** ==================================================================
+  op gfxDumpRow : Nat Nat Nat Nat Nat String String -> GfxDumpRow [ctor] .
+  *** address length tile width height pixel-indices raw-hex
+
+  op gfxDumpRowTsv : GfxDumpRow -> String .
+  eq gfxDumpRowTsv(gfxDumpRow(Addr, N, Index, W, H, Pixels, Raw)) =
+     "0x" + hex8(Addr) + char(9) + string(N, 10) + char(9) +
+     string(Index, 10) + char(9) + string(W, 10) + char(9) +
+     string(H, 10) + char(9) + tsvEscape(Pixels) + char(9) + Raw +
+     char(10) .
+
+  op gfxDumpHeader : -> String .
+  eq gfxDumpHeader = "address" + char(9) + "length" + char(9) +
+     "tile" + char(9) + "width" + char(9) + "height" + char(9) +
+     "pixels" + char(9) + "raw" + char(10) .
+
+  op gfxDumpTileRow : GBStr Nat Nat GfxFormat -> String .
+  eq gfxDumpTileRow(ROM, Start, Index, Fmt) =
+     gfxDumpRowTsv(gfxDumpRow(Start + Index * gfxTileBytes(Fmt),
+       gbLen(gfxTile(drop(ROM, Start), Fmt, Index)), Index,
+       gfxFormatWidth(Fmt), gfxFormatHeight(Fmt),
+       gfxPixels(gfxTile(drop(ROM, Start), Fmt, Index), Fmt, 0),
+       dump(gfxTile(drop(ROM, Start), Fmt, Index))) ) .
+
+  op gfxDumpTilesGo : GBStr Nat Nat Nat GfxFormat -> String .
+  eq gfxDumpTilesGo(ROM, Start, I, 0, Fmt) = "" .
+  eq gfxDumpTilesGo(ROM, Start, I, Count, Fmt) =
+     gfxDumpTileRow(ROM, Start, I, Fmt) +
+     gfxDumpTilesGo(ROM, Start, s(I), sd(Count, 1), Fmt) [owise] .
+
+  op gfxDumpTiles : GBStr Nat Nat GfxFormat -> String .
+  eq gfxDumpTiles(ROM, Start, Count, Fmt) =
+     gfxDumpHeader + gfxDumpTilesGo(ROM, Start, 0, Count, Fmt) .
+
+  *** ==================================================================
+  *** 3. CGB maps and RGB555 palette rendering
+  *** ==================================================================
+  op gfxAttrPalette : Nat -> Nat .
+  eq gfxAttrPalette(N) = N rem 8 .
+
+  op gfxAttrBank : Nat -> Nat .
+  eq gfxAttrBank(N) = (N quo 8) rem 2 .
+
+  op gfxAttrXFlip : Nat -> Bool .
+  eq gfxAttrXFlip(N) = ((N quo 32) rem 2) == 1 .
+
+  op gfxAttrYFlip : Nat -> Bool .
+  eq gfxAttrYFlip(N) = ((N quo 64) rem 2) == 1 .
+
+  op gfxAttrPriority : Nat -> Bool .
+  eq gfxAttrPriority(N) = (N quo 128) >= 1 .
+
+  op gfxFlipCoord : Bool Nat Nat -> Nat .
+  eq gfxFlipCoord(false, X, W) = X .
+  eq gfxFlipCoord(true, X, W) = sd(sd(W, 1), X) .
+
+  op gfxMapTile : GBStr GBStr Nat Nat GfxFormat -> GBStr .
+  ceq gfxMapTile(T, U, Index, Attr, Fmt) =
+     gfxTile(T, Fmt, Index)
+     if Attr == 0 .
+  ceq gfxMapTile(T, U, Index, Attr, Fmt) =
+     gfxTile(U, Fmt, Index)
+     if gfxAttrBank(Attr) == 1 .
+  eq gfxMapTile(T, U, Index, Attr, Fmt) =
+     gfxTile(T, Fmt, Index) [owise] .
+
+  op gfxMapPixel : GBStr GBStr GBStr GBStr GfxFormat Nat Nat Nat Nat -> Nat .
+  *** tiles0 tiles1 map attrs fmt columns x y -> color index
+  ceq gfxMapPixel(T, U, M, AM, Fmt, Cols, X, Y, N) =
+     gfxPixelAt(
+       gfxMapTile(T, U, at(M, (Y quo gfxFormatHeight(Fmt)) * Cols +
+                            (X quo gfxFormatWidth(Fmt))),
+                  at(AM, (Y quo gfxFormatHeight(Fmt)) * Cols +
+                            (X quo gfxFormatWidth(Fmt))), Fmt),
+       Fmt,
+       gfxFlipCoord(gfxAttrXFlip(at(AM, (Y quo gfxFormatHeight(Fmt)) * Cols +
+                                     (X quo gfxFormatWidth(Fmt)))),
+                    X rem gfxFormatWidth(Fmt), gfxFormatWidth(Fmt)),
+       gfxFlipCoord(gfxAttrYFlip(at(AM, (Y quo gfxFormatHeight(Fmt)) * Cols +
+                                     (X quo gfxFormatWidth(Fmt)))),
+                    Y rem gfxFormatHeight(Fmt), gfxFormatHeight(Fmt)))
+     if N == 0 .
+  eq gfxMapPixel(T, U, M, AM, Fmt, Cols, X, Y, N) = 0 [owise] .
+
+  op gfxDefaultPalette : Nat -> GBStr .
+  eq gfxDefaultPalette(2) =
+     le16(rgb555(31, 31, 31)) ∙ le16(rgb555(21, 21, 21)) ∙
+     le16(rgb555(10, 10, 10)) ∙ le16(rgb555(0, 0, 0)) .
+  eq gfxDefaultPalette(4) =
+     gfxDefaultPalette(2) ∙ gfxDefaultPalette(2) ∙
+     gfxDefaultPalette(2) ∙ gfxDefaultPalette(2) .
+  eq gfxDefaultPalette(N) = gfxDefaultPalette(2) [owise] .
+
+  op gfxColor555 : GBStr Nat Nat Nat -> Nat .
+  *** palette colors-per-palette palette-index color-index
+  eq gfxColor555(Palette, Colors, Index, Pix) =
+     palGet(Palette, Index * Colors + Pix) .
+
+  op gfxRgb : Nat -> GBStr .
+  eq gfxRgb(N) = p(palR8(N)) ∙ p(palG8(N)) ∙ p(palB8(N)) .
+
+  *** ==================================================================
+  *** 4. Image abstraction and PNG encoder
+  *** ==================================================================
+  op gfxBlockImage : GBStr GfxFormat Nat Nat GBStr Nat -> GfxImage [ctor] .
+  *** data format tile-count columns palette scale
+  op gfxMapImage : GBStr GBStr GBStr GBStr GfxFormat Nat Nat GBStr Nat -> GfxImage [ctor] .
+  *** tiles0 tiles1 map attrs format columns rows palette scale
+
+  op gfxImageFormat : GfxImage -> GfxFormat .
+  eq gfxImageFormat(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale)) = Fmt .
+  eq gfxImageFormat(gfxMapImage(S, T, U, R, Fmt, Cols, Rows, Palette, Scale)) = Fmt .
+
+  op gfxImageScale : GfxImage -> Nat .
+  eq gfxImageScale(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale)) = Scale .
+  eq gfxImageScale(gfxMapImage(S, T, U, R, Fmt, Cols, Rows, Palette, Scale)) = Scale .
+
+  op gfxImageWidth : GfxImage -> Nat .
+  eq gfxImageWidth(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale)) =
+     Cols * gfxFormatWidth(Fmt) * Scale .
+  eq gfxImageWidth(gfxMapImage(S, T, U, R, Fmt, Cols, Rows, Palette, Scale)) =
+     Cols * gfxFormatWidth(Fmt) * Scale .
+
+  op gfxBlockRows : Nat Nat -> Nat .
+  ceq gfxBlockRows(Count, Cols) = sd(Count + Cols, 1) quo Cols
+     if Count > 0 /\ Cols > 0 .
+  eq gfxBlockRows(Count, Cols) = 0 [owise] .
+
+  op gfxImageHeight : GfxImage -> Nat .
+  eq gfxImageHeight(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale)) =
+     gfxBlockRows(Count, Cols) * gfxFormatHeight(Fmt) * Scale .
+  eq gfxImageHeight(gfxMapImage(S, T, U, R, Fmt, Cols, Rows, Palette, Scale)) =
+     Rows * gfxFormatHeight(Fmt) * Scale .
+
+  op gfxImagePalette : GfxImage -> GBStr .
+  eq gfxImagePalette(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale)) = Palette .
+  eq gfxImagePalette(gfxMapImage(S, T, U, R, Fmt, Cols, Rows, Palette, Scale)) = Palette .
+
+  op gfxImagePixel : GfxImage Nat Nat -> Nat .
+  ceq gfxImagePixel(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale), X, Y) =
+     gfxPixelAt(gfxTile(S, Fmt,
+                        ((Y quo Scale) quo gfxFormatHeight(Fmt)) * Cols +
+                        ((X quo Scale) quo gfxFormatWidth(Fmt))), Fmt,
+                (X quo Scale) rem gfxFormatWidth(Fmt),
+                (Y quo Scale) rem gfxFormatHeight(Fmt))
+     if Scale > 0 /\ X < gfxImageWidth(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale)) /\
+        Y < gfxImageHeight(gfxBlockImage(S, Fmt, Count, Cols, Palette, Scale)) .
+  ceq gfxImagePixel(gfxMapImage(T, U, M, AM, Fmt, Cols, Rows, Palette, Scale), X, Y) =
+     gfxMapPixel(T, U, M, AM, Fmt, Cols,
+                 X quo Scale, Y quo Scale, 0)
+     if Scale > 0 .
+  eq gfxImagePixel(Img, X, Y) = 0 [owise] .
+
+  op gfxImageColor : GfxImage Nat Nat -> Nat .
+  eq gfxImageColor(Img, X, Y) =
+     gfxColor555(gfxImagePalette(Img), pow2b(gfxFormatBpp(gfxImageFormat(Img))),
+                 0, gfxImagePixel(Img, X, Y)) .
+
+  op gfxImageColorMap : GfxImage Nat Nat -> Nat .
+  eq gfxImageColorMap(gfxMapImage(T, U, M, AM, Fmt, Cols, Rows, Palette, Scale), X, Y) =
+     gfxColor555(Palette, pow2b(gfxFormatBpp(Fmt)),
+       gfxAttrPalette(at(AM, (Y quo (gfxFormatHeight(Fmt) * Scale)) * Cols +
+                           (X quo (gfxFormatWidth(Fmt) * Scale)))),
+       gfxImagePixel(gfxMapImage(T, U, M, AM, Fmt, Cols, Rows, Palette, Scale), X, Y)) .
+  eq gfxImageColorMap(Img, X, Y) = gfxImageColor(Img, X, Y) [owise] .
+
+  op gfxRgbPixel : GfxImage Nat Nat -> GBStr .
+  eq gfxRgbPixel(Img, X, Y) = gfxRgb(gfxImageColorMap(Img, X, Y)) .
+
+  op gfxRepeatBytes : GBStr Nat -> GBStr .
+  eq gfxRepeatBytes(S, 0) = eps .
+  eq gfxRepeatBytes(S, s(N)) = S ∙ gfxRepeatBytes(S, N) .
+
+  op gfxRgbRowGo : GfxImage Nat Nat -> GBStr .
+  ceq gfxRgbRowGo(Img, Y, X) = eps
+     if X >= gfxImageWidth(Img) .
+  ceq gfxRgbRowGo(Img, Y, X) =
+     gfxRgbPixel(Img, X, Y) ∙ gfxRgbRowGo(Img, Y, s(X))
+     if X < gfxImageWidth(Img) .
+
+  op gfxRgbRowsGo : GfxImage Nat -> GBStr .
+  ceq gfxRgbRowsGo(Img, Y) = eps if Y >= gfxImageHeight(Img) .
+  ceq gfxRgbRowsGo(Img, Y) =
+     p(0) ∙ gfxRgbRowGo(Img, Y, 0) ∙ gfxRgbRowsGo(Img, s(Y))
+     if Y < gfxImageHeight(Img) .
+
+  op gfxRgbRows : GfxImage -> GBStr .
+  eq gfxRgbRows(Img) = gfxRgbRowsGo(Img, 0) .
+
+  op gfxAdlerGo : GBStr Nat Nat -> Nat .
+  eq gfxAdlerGo(eps, A, B) = B * 65536 + A .
+  eq gfxAdlerGo(p(N) ∙ S, A, B) =
+     gfxAdlerGo(S, (A + N) rem 65521,
+                (B + ((A + N) rem 65521)) rem 65521) .
+  op gfxAdler : GBStr -> Nat .
+  eq gfxAdler(S) = gfxAdlerGo(S, 1, 0) .
+
+  op gfxStoreBlocks : GBStr -> GBStr .
+  eq gfxStoreBlocks(eps) = p(1) ∙ le16(0) ∙ le16(65535) .
+  ceq gfxStoreBlocks(S) =
+     p(0) ∙ le16(65535) ∙ le16(0) ∙ take(S, 65535) ∙
+     gfxStoreBlocks(drop(S, 65535))
+     if gbLen(S) > 65535 .
+  ceq gfxStoreBlocks(S) =
+     p(1) ∙ le16(gbLen(S)) ∙ le16(sd(65535, gbLen(S))) ∙ S
+     if gbLen(S) <= 65535 /\ gbLen(S) > 0 .
+
+  op gfxZlib : GBStr -> GBStr .
+  eq gfxZlib(S) = p(120) ∙ p(1) ∙ gfxStoreBlocks(S) ∙ be32(gfxAdler(S)) .
+
+  op gfxChunk : String GBStr -> GBStr .
+  eq gfxChunk(Name, S) = be32(gbLen(S)) ∙ gb(Name) ∙ S ∙
+                         be32(crc32(gb(Name) ∙ S)) .
+
+  op gfxIHDR : Nat Nat -> GBStr .
+  eq gfxIHDR(W, H) = be32(W) ∙ be32(H) ∙ p(8) ∙ p(2) ∙ p(0) ∙ p(0) ∙ p(0) .
+
+  op gfxPng : GfxImage -> GBStr .
+  eq gfxPng(Img) =
+     parseHex("89 50 4e 47 0d 0a 1a 0a") ∙
+     gfxChunk("IHDR", gfxIHDR(gfxImageWidth(Img), gfxImageHeight(Img))) ∙
+     gfxChunk("IDAT", gfxZlib(gfxRgbRows(Img))) ∙
+     gfxChunk("IEND", eps) .
+
+  op gfxPngHex : GfxImage -> String .
+  eq gfxPngHex(Img) = dump(gfxPng(Img)) .
+
+endfm

@@ -1,0 +1,161 @@
+# Raw-ROM analysis workflow and limits
+
+## 1. What the toolkit accepts
+
+Most commands take a Maude term containing a byte string. A `.gb`, `.gbc`, or
+attachment with a misleading `.txt` suffix is still just a sequence of bytes;
+the filename extension does not determine the cartridge type.
+
+A practical workflow is:
+
+1. verify the file length and preserve its hash outside the Maude term;
+2. load the foundational modules first;
+3. run header and checksum probes;
+4. select an explicit decoder/profile and bounded range;
+5. record physical offsets, CPU addresses, and bank snapshots together;
+6. run a regression or independent validation command;
+7. label observations as probes, hypotheses, or externally confirmed facts.
+
+For a repository checkout, run from the `maude/` directory because the
+source files use relative `load` statements:
+
+```sh
+cd /home/user/maude-gbc-toolkit/maude
+/home/user/maude-bin/maude gbc-cfg.maude
+```
+
+`gbc-cfg.maude` loads the SM83, banked, header, core, bits and standard-library
+dependencies. The conceptual dependency order is listed below; the exact
+`load` graph in the module files is the source of truth. Loading a higher-level
+file that imports its dependencies is preferable to manually loading every
+ancestor, which can otherwise produce harmless redefinition advisories.
+
+## 2. Module loading order
+
+Use this conceptual order when adding a new probe:
+
+```text
+gbc-core
+  -> gbc-bits / gbc-num
+  -> gbc-header / gbc-banked
+  -> gbc-sm83
+  -> gbc-cfg
+  -> optional text, graphics, font, music, or game profile
+```
+
+Do not load two experimental modules that define competing public operators or
+module names in the same session unless the imports are intentional. A clean
+Maude process per probe makes warnings and accidental state carry-over easier
+to detect.
+
+## 3. Header and checksum triage
+
+Start with facts that need no interpretation:
+
+- byte length;
+- Nintendo logo/header fields;
+- title and CGB/SGB flags;
+- cartridge type, ROM-size code, RAM-size code;
+- header checksum and global checksum.
+
+Then inspect vectors and reset. A vector target is an encoded address in the
+ROM header area; it is a useful entry candidate, not an automatic proof that
+the target is live code under every bank state.
+
+The independent `tests/tetris-header.sh` script is intentionally separate from
+the repository's broad regression suite. It checks the provided Tetris DX image
+against header/full-image/2bpp reductions without requiring the copyrighted ROM
+to be committed.
+
+## 4. Explicit-entry disassembly and CFG
+
+A linear disassembly answers: “What instruction encodings do these bytes form
+under this starting CPU address and bank context?”
+
+An explicit-entry CFG answers: “Which bounded syntactic successors follow from
+these caller-selected entries?”
+
+Always choose:
+
+- a seed list;
+- a physical range or maximum byte/instruction budget;
+- a bank/window snapshot;
+- a policy for calls, conditional branches, returns, dynamic jumps, and illegal
+  opcodes.
+
+The current CFG is a flat-`GBStr` functional computation. It carries context in
+its records, but it is not a CPU transition system. It deliberately remains a
+bounded derived graph over explicit entries, byte ranges, and bank snapshots;
+it does not attempt to infer a complete runtime machine from a ROM image.
+
+## 5. Interpretation boundaries
+
+The bounded ROM tools do **not** perform a global code/data heuristic. In
+particular they do not claim that:
+
+- every byte in a selected bank is code;
+- every opcode-looking byte sequence is an entry point;
+- `00`/`FF`, ASCII, pointer-like words, or padding delimit code reliably;
+- a bank selected by a sample is the bank selected by all runtime paths;
+- an engine profile is identified merely from a familiar byte pattern;
+- a linear bank-2 or bank-3 sample is proven executable code.
+
+A linear sample is exactly that: a selected byte range decoded from a chosen
+origin and mapping. It becomes stronger evidence only when an explicit seed,
+control-flow edge, runtime trace, emulator result, or independently documented
+entry convention supports it.
+
+## 6. Boundedness and resource use
+
+Bounds are part of the result. State them in notes and commands:
+
+```text
+image prefix: 0x00000–0x0ffff
+seed:         (0x0100, CPU 0x0100, window bank 1)
+budget:       N instructions / M bytes
+```
+
+A full 512 KiB recursive CFG over a flat associative byte string can exceed
+available resources. The repository's full-image attempt was terminated by the
+OS (`status=137`), so it must not be cited as a completed result. Prefer smaller
+prefixes, explicit seeds, one bank/window at a time, and optimized
+representations when increasing coverage.
+
+## 7. Test workflow
+
+### Regression suite
+
+```sh
+cd /home/user/maude-gbc-toolkit
+tests/run-tests.sh /home/user/maude-bin/maude
+```
+
+The suite currently runs 626 obligations twice: once with concrete
+breadth-first `search` and once with direct term-to-term `vu-narrow`. This is
+534 former ground obligations plus 46 variable-bearing symbolic obligations,
+for 1252 proof witnesses total. The validated run has no no-solution
+obligations, warnings, or fatal errors. Treat these counts as a snapshot of the
+current suite, not as a universal guarantee after local edits.
+
+### Independent Tetris probe
+
+```sh
+tests/tetris-header.sh \
+  "/home/user/uploads/Tetris DX (World) (SGB Enhanced) (GB Compatible).gbc.txt" \
+  /home/user/maude-bin/maude
+```
+
+This should be run after changes affecting bytes, headers, graphics, or shared
+helpers. The current attached image passed all 24 proof witnesses: 12 concrete
+`search` obligations and 12 direct `vu-narrow` obligations.
+
+### Quality gate for a change
+
+```sh
+git diff --check
+tests/run-tests.sh /home/user/maude-bin/maude
+```
+
+If a probe is intentionally resource-bounded, include the bound and the exact
+result in the analysis note. Do not replace a failed full-image experiment with
+an unqualified claim of success.

@@ -29,6 +29,7 @@ fmod GBC-PATCH is
   vars Patch Body Rest : GBStr .
   vars N N1 N2 K Len M V Z Cr DstN : Nat .
   vars DstSz InPos LinS SrcRel DstRel Op : Nat .
+  vars SrcSz OutPos Enc : Nat .
   vars SrcFull OutFull BodyA BodyB RestA RestB : GBStr .
   vars AtOff AtFrom AtLen From NewRel : Nat .
   vars Rest2 : GBStr .
@@ -41,25 +42,28 @@ fmod GBC-PATCH is
   *** 1. DIFF -> PatchScript (для IPS)
   *** ==================================================================
   op diffAux : GBStr GBStr Nat Nat GBStr GBStr PatchScript -> PatchScript .
-  eq diffAux(eps, B, N, K, X, Y, P) =
-     (if X == eps then P else P ; patch(K, X, Y) fi) .
-  eq diffAux(A, eps, N, K, X, Y, P) =
-     (if X == eps then P else P ; patch(K, X, Y) fi) .
+  ceq diffAux(eps, B, N, K, X, Y, P) = P if X == eps .
+  ceq diffAux(eps, B, N, K, X, Y, P) = P ; patch(K, X, Y) if X =/= eps .
+  ceq diffAux(A, eps, N, K, X, Y, P) = P if X == eps .
+  ceq diffAux(A, eps, N, K, X, Y, P) = P ; patch(K, X, Y) if X =/= eps .
   eq diffAux(A, B, N, K, X, Y, P) = diffStep(A, B, N, K, X, Y, P) [owise] .
 
   op diffStep : GBStr GBStr Nat Nat GBStr GBStr PatchScript -> PatchScript .
-  eq diffStep(A, B, N, K, X, Y, P) =
-     if at(A, 0) == at(B, 0)
-     then (if X == eps
-           then diffAux(drop(A, 1), drop(B, 1), s(N), s(N), eps, eps, P)
-           else diffAux(drop(A, 1), drop(B, 1), s(N), s(N), eps, eps, P ; patch(K, X, Y))
-           fi)
-     else (if X == eps
-           then diffAux(drop(A, 1), drop(B, 1), s(N), N, p(at(B, 0)), p(at(A, 0)), P)
-           else diffAux(drop(A, 1), drop(B, 1), s(N), K,
-                        X ∙ p(at(B, 0)), Y ∙ p(at(A, 0)), P)
-           fi)
-     fi .
+  ceq diffStep(A, B, N, K, X, Y, P) =
+     diffAux(drop(A, 1), drop(B, 1), s(N), s(N), eps, eps, P)
+     if at(A, 0) == at(B, 0) /\ X == eps .
+  ceq diffStep(A, B, N, K, X, Y, P) =
+     diffAux(drop(A, 1), drop(B, 1), s(N), s(N), eps, eps,
+             P ; patch(K, X, Y))
+     if at(A, 0) == at(B, 0) /\ X =/= eps .
+  ceq diffStep(A, B, N, K, X, Y, P) =
+     diffAux(drop(A, 1), drop(B, 1), s(N), N,
+             p(at(B, 0)), p(at(A, 0)), P)
+     if at(A, 0) =/= at(B, 0) /\ X == eps .
+  ceq diffStep(A, B, N, K, X, Y, P) =
+     diffAux(drop(A, 1), drop(B, 1), s(N), K,
+             X ∙ p(at(B, 0)), Y ∙ p(at(A, 0)), P)
+     if at(A, 0) =/= at(B, 0) /\ X =/= eps .
 
   op diffRom : GBStr GBStr -> PatchScript .
   eq diffRom(S, B) = diffStep(S, B, 0, 0, eps, eps, pnil) .
@@ -78,11 +82,10 @@ fmod GBC-PATCH is
 
   op ipsChunks : Nat GBStr -> GBStr .
   eq ipsChunks(N, eps) = eps .
-  eq ipsChunks(N, B) =
-     if gbLen(B) > 65535
-     then ipsRecord(N, take(B, 65535)) ∙ ipsChunks(N + 65535, drop(B, 65535))
-     else ipsRecord(N, B)
-     fi .
+  ceq ipsChunks(N, B) =
+     ipsRecord(N, take(B, 65535)) ∙ ipsChunks(N + 65535, drop(B, 65535))
+     if gbLen(B) > 65535 .
+  ceq ipsChunks(N, B) = ipsRecord(N, B) if gbLen(B) <= 65535 .
 
   op ipsScript : PatchScript -> GBStr .
   eq ipsScript(pnil) = eps .
@@ -91,13 +94,26 @@ fmod GBC-PATCH is
   op ipsMake : PatchScript -> GBStr .
   eq ipsMake(P) = IPS-MAGIC ∙ ipsScript(P) ∙ IPS-EOF .
 
+  *** Необязательные три байта после EOF — стандартное IPS-усечение.
+  op ipsTruncSize : GBStr -> Nat .
+  eq ipsTruncSize(B) = at(B, 0) * 65536 + at(B, 1) * 256 + at(B, 2) .
+
+  op ipsApplyEnd : GBStr GBStr -> GBStr .
+  eq ipsApplyEnd(ROM, eps) = ROM .
+  eq ipsApplyEnd(ROM, p(N) ∙ p(N1) ∙ p(N2)) =
+     take(ROM, N * 65536 + N1 * 256 + N2) .
+  eq ipsApplyEnd(ROM, B) = ROM [owise] .
+
   op ipsApplyAux : GBStr GBStr -> GBStr .
-  eq ipsApplyAux(ROM, B) =
-     if gbLen(B) < 3 then ROM
-     else if take(B, 3) == IPS-EOF then ROM
-     else if gbLen(B) < 5 then ROM
-     else ipsApplyRecord(ROM, B)
-     fi fi fi .
+  ceq ipsApplyAux(ROM, B) = ROM if gbLen(B) < 3 .
+  ceq ipsApplyAux(ROM, B) = ipsApplyEnd(ROM, drop(B, 3))
+     if gbLen(B) == 3 /\ take(B, 3) == IPS-EOF .
+  ceq ipsApplyAux(ROM, B) = ipsApplyEnd(ROM, drop(B, 3))
+     if gbLen(B) == 6 /\ take(B, 3) == IPS-EOF .
+  ceq ipsApplyAux(ROM, B) = ROM
+     if gbLen(B) >= 3 /\ take(B, 3) =/= IPS-EOF /\ gbLen(B) < 5 .
+  ceq ipsApplyAux(ROM, B) = ipsApplyRecord(ROM, B)
+     if gbLen(B) >= 5 /\ take(B, 3) =/= IPS-EOF .
 
   op ipsApplyRecord : GBStr GBStr -> GBStr .
   eq ipsApplyRecord(ROM, B) =
@@ -112,24 +128,60 @@ fmod GBC-PATCH is
   eq ipsApplyRecord2(ROM, B, N, K) =
      ipsApplyAux(replace(ROM, N, K, slice(B, 5, K)), drop(B, 5 + K)) [owise] .
 
+  *** Структурная проверка IPS.  Без неё slice на усечённой записи
+  *** мог применить только часть данных и оставить ROM повреждённым.
+  op ipsRecordSize : GBStr -> Nat .
+  eq ipsRecordSize(B) = at(B, 3) * 256 + at(B, 4) .
+
+  op ipsRleLength : GBStr -> Nat .
+  eq ipsRleLength(B) = at(B, 5) * 256 + at(B, 6) .
+
+  op ipsValidData : GBStr -> Bool .
+  ceq ipsValidData(B) = ipsValidAux(drop(B, 5 + ipsRecordSize(B)))
+     if gbLen(B) >= 5 + ipsRecordSize(B) .
+  eq ipsValidData(B) = false [owise] .
+
+  op ipsValidRle : GBStr -> Bool .
+  ceq ipsValidRle(B) = ipsValidAux(drop(B, 8))
+     if gbLen(B) >= 8 /\ ipsRleLength(B) > 0 .
+  eq ipsValidRle(B) = false [owise] .
+
+  op ipsValidAux : GBStr -> Bool .
+  ceq ipsValidAux(B) = true
+     if gbLen(B) == 3 /\ take(B, 3) == IPS-EOF .
+  ceq ipsValidAux(B) = true
+     if gbLen(B) == 6 /\ take(B, 3) == IPS-EOF .
+  ceq ipsValidAux(B) = ipsValidRle(B)
+     if gbLen(B) >= 5 /\ take(B, 3) =/= IPS-EOF /\ ipsRecordSize(B) == 0 .
+  ceq ipsValidAux(B) = ipsValidData(B)
+     if gbLen(B) >= 5 /\ take(B, 3) =/= IPS-EOF /\ ipsRecordSize(B) > 0 .
+  eq ipsValidAux(B) = false [owise] .
+
+  op ipsValidPatch : GBStr -> Bool .
+  ceq ipsValidPatch(B) = ipsValidAux(drop(B, 5))
+     if gbLen(B) >= 8 /\ take(B, 5) == IPS-MAGIC .
+  eq ipsValidPatch(B) = false [owise] .
+
   op ipsApply : GBStr GBStr -> GBStr .
-  eq ipsApply(ROM, B) =
-     if gbLen(B) >= 5 and take(B, 5) == IPS-MAGIC then ipsApplyAux(ROM, drop(B, 5))
-     else ROM
-     fi .
+  ceq ipsApply(ROM, B) = ipsApplyAux(ROM, drop(B, 5))
+     if ipsValidPatch(B) .
+  eq ipsApply(ROM, B) = ROM [owise] .
 
   op ipsRecsAux : GBStr -> Nat .
-  eq ipsRecsAux(B) =
-     if gbLen(B) < 3 then 0
-     else if take(B, 3) == IPS-EOF then 0
-     else if gbLen(B) < 5 then 0
-     else if (at(B, 3) * 256 + at(B, 4)) == 0 then 1 + ipsRecsAux(drop(B, 8))
-     else 1 + ipsRecsAux(drop(B, 5 + at(B, 3) * 256 + at(B, 4)))
-     fi fi fi fi .
+  ceq ipsRecsAux(B) = 0 if gbLen(B) < 3 .
+  ceq ipsRecsAux(B) = 0 if gbLen(B) >= 3 /\ take(B, 3) == IPS-EOF .
+  ceq ipsRecsAux(B) = 0 if gbLen(B) >= 3 /\ take(B, 3) =/= IPS-EOF /\ gbLen(B) < 5 .
+  ceq ipsRecsAux(B) = 1 + ipsRecsAux(drop(B, 8))
+     if gbLen(B) >= 8 /\ take(B, 3) =/= IPS-EOF /\ ipsRecordSize(B) == 0 .
+  ceq ipsRecsAux(B) = 1 + ipsRecsAux(drop(B, 5 + ipsRecordSize(B)))
+     if gbLen(B) >= 5 + ipsRecordSize(B) /\ take(B, 3) =/= IPS-EOF
+        /\ ipsRecordSize(B) > 0 .
+  eq ipsRecsAux(B) = 0 [owise] .
 
   op ipsRecs : GBStr -> Nat .
-  eq ipsRecs(B) =
-     if gbLen(B) >= 5 and take(B, 5) == IPS-MAGIC then ipsRecsAux(drop(B, 5)) else 0 fi .
+  ceq ipsRecs(B) = ipsRecsAux(drop(B, 5))
+     if gbLen(B) >= 5 /\ take(B, 5) == IPS-MAGIC .
+  eq ipsRecs(B) = 0 [owise] .
 
   *** ==================================================================
   *** 3. UPS
@@ -167,12 +219,13 @@ fmod GBC-PATCH is
   eq upsPatchCrcOk(S) = crc32(take(S, sd(gbLen(S), 4))) == upsCrcPatch(S) .
 
   op upsCheck : GBStr -> String .
-  eq upsCheck(S) =
-     if gbLen(S) < 18 then "UPS: truncated"
-     else if not upsIsUps(S) then "UPS: bad magic"
-     else if not upsPatchCrcOk(S) then "UPS: patch CRC32 mismatch"
-     else upsDesc(S)
-     fi fi fi .
+  ceq upsCheck(S) = "UPS: truncated" if gbLen(S) < 18 .
+  ceq upsCheck(S) = "UPS: bad magic"
+     if gbLen(S) >= 18 /\ upsIsUps(S) == false .
+  ceq upsCheck(S) = "UPS: patch CRC32 mismatch"
+     if gbLen(S) >= 18 /\ upsIsUps(S) /\ upsPatchCrcOk(S) == false .
+  ceq upsCheck(S) = upsDesc(S)
+     if gbLen(S) >= 18 /\ upsIsUps(S) /\ upsPatchCrcOk(S) .
 
   op upsDesc : GBStr -> String .
   eq upsDesc(S) =
@@ -187,7 +240,8 @@ fmod GBC-PATCH is
   eq upsPut(Out, K) = Out ∙ p(K) .
 
   op upsWord : GBStr Nat -> Nat .                      *** байт src или 0
-  eq upsWord(S, N) = if N < gbLen(S) then at(S, N) else 0 fi .
+  ceq upsWord(S, N) = at(S, N) if N < gbLen(S) .
+  ceq upsWord(S, N) = 0 if N >= gbLen(S) .
 
   op upsGo : GBStr GBStr GBStr Nat -> GBStr .          *** src out ханки dstSz
   eq upsGo(Src, Out, eps, DstSz) = Out .
@@ -206,67 +260,70 @@ fmod GBC-PATCH is
 
   op upsXorScan : GBStr GBStr GBStr -> GBStr .
   eq upsXorScan(Src, Out, eps) = Out .
-  eq upsXorScan(Src, Out, p(K) ∙ Rest) =
-     if K == 0
-     then upsGo(Src, upsPut(Out, upsWord(Src, gbLen(Out))), Rest, 0)
-     else upsXorScan(Src, upsPut(Out, xor8(upsWord(Src, gbLen(Out)), K)), Rest)
-     fi .
+  ceq upsXorScan(Src, Out, p(K) ∙ Rest) =
+     upsGo(Src, upsPut(Out, upsWord(Src, gbLen(Out))), Rest, 0)
+     if K == 0 .
+  ceq upsXorScan(Src, Out, p(K) ∙ Rest) =
+     upsXorScan(Src, upsPut(Out, xor8(upsWord(Src, gbLen(Out)), K)), Rest)
+     if K > 0 .
+
   op upsFill : GBStr GBStr Nat -> GBStr .              *** src out dstSz
-  eq upsFill(Src, Out, DstSz) =
-     if gbLen(Out) >= DstSz then take(Out, DstSz)
-     else upsFill(Src, upsPut(Out, upsWord(Src, gbLen(Out))), DstSz)
-     fi .
+  ceq upsFill(Src, Out, DstSz) = take(Out, DstSz)
+     if gbLen(Out) >= DstSz .
+  ceq upsFill(Src, Out, DstSz) =
+     upsFill(Src, upsPut(Out, upsWord(Src, gbLen(Out))), DstSz)
+     if gbLen(Out) < DstSz .
 
   op upsRun : GBStr GBStr Nat -> GBStr .               *** src patch dstSz
   eq upsRun(Src, Patch, DstSz) =
      upsFill(Src, upsGo(Src, eps, upsHunksRaw(Patch), DstSz), DstSz) .
 
   op upsApply : GBStr GBStr -> GBStr .                 *** rom patch
-  eq upsApply(ROM, Patch) =
-     if gbLen(Patch) < 18 then ROM
-     else if not upsIsUps(Patch) then ROM
-     else if not upsPatchCrcOk(Patch) then ROM
-     else upsApplyDir(ROM, Patch)
-     fi fi fi .
+  ceq upsApply(ROM, Patch) = upsApplyDir(ROM, Patch)
+     if gbLen(Patch) >= 18 /\ upsIsUps(Patch) /\ upsPatchCrcOk(Patch) .
+  eq upsApply(ROM, Patch) = ROM [owise] .
 
   op upsApplyDir : GBStr GBStr -> GBStr .
-  eq upsApplyDir(ROM, Patch) =
-     if gbLen(ROM) == upsSrcSize(Patch) and crc32(ROM) == upsCrcSrc(Patch)
-     then upsChecked(ROM, Patch, upsDstSize(Patch), upsCrcDst(Patch))
-     else if gbLen(ROM) == upsDstSize(Patch) and crc32(ROM) == upsCrcDst(Patch)
-          then upsChecked(ROM, Patch, upsSrcSize(Patch), upsCrcSrc(Patch))
-          else ROM
-          fi
-     fi .
+  ceq upsApplyDir(ROM, Patch) =
+     upsChecked(ROM, Patch, upsDstSize(Patch), upsCrcDst(Patch))
+     if gbLen(ROM) == upsSrcSize(Patch) /\ crc32(ROM) == upsCrcSrc(Patch) .
+  ceq upsApplyDir(ROM, Patch) =
+     upsChecked(ROM, Patch, upsSrcSize(Patch), upsCrcSrc(Patch))
+     if gbLen(ROM) == upsDstSize(Patch) /\ crc32(ROM) == upsCrcDst(Patch) .
+  eq upsApplyDir(ROM, Patch) = ROM [owise] .
 
   op upsChecked : GBStr GBStr Nat Nat -> GBStr .
-  eq upsChecked(ROM, Patch, DstSz, Cr) =
-     if crc32(upsRun(ROM, Patch, DstSz)) == Cr then upsRun(ROM, Patch, DstSz) else eps fi .
+  ceq upsChecked(ROM, Patch, DstSz, Cr) = upsRun(ROM, Patch, DstSz)
+     if crc32(upsRun(ROM, Patch, DstSz)) == Cr .
+  eq upsChecked(ROM, Patch, DstSz, Cr) = ROM [owise] .
 
   op upsTest : GBStr GBStr -> String .                 *** rom patch -> вердикт
-  eq upsTest(ROM, Patch) =
-     if gbLen(Patch) < 18 then "UPS: truncated"
-     else if not upsIsUps(Patch) then "UPS: bad magic"
-     else if not upsPatchCrcOk(Patch) then "UPS: patch CRC32 mismatch"
-     else if gbLen(ROM) == upsSrcSize(Patch) and crc32(ROM) == upsCrcSrc(Patch)
-          then upsTestDir(ROM, Patch, upsDstSize(Patch), upsCrcDst(Patch), "forward")
-          else if gbLen(ROM) == upsDstSize(Patch) and crc32(ROM) == upsCrcDst(Patch)
-               then upsTestDir(ROM, Patch, upsSrcSize(Patch), upsCrcSrc(Patch), "backward")
-               else "UPS: source mismatch"
-               fi
-          fi
-     fi fi fi .
+  ceq upsTest(ROM, Patch) = "UPS: truncated" if gbLen(Patch) < 18 .
+  ceq upsTest(ROM, Patch) = "UPS: bad magic"
+     if gbLen(Patch) >= 18 /\ upsIsUps(Patch) == false .
+  ceq upsTest(ROM, Patch) = "UPS: patch CRC32 mismatch"
+     if gbLen(Patch) >= 18 /\ upsIsUps(Patch) /\
+        upsPatchCrcOk(Patch) == false .
+  ceq upsTest(ROM, Patch) =
+     upsTestDir(ROM, Patch, upsDstSize(Patch), upsCrcDst(Patch), "forward")
+     if gbLen(Patch) >= 18 /\ upsIsUps(Patch) /\ upsPatchCrcOk(Patch) /\
+        gbLen(ROM) == upsSrcSize(Patch) /\ crc32(ROM) == upsCrcSrc(Patch) .
+  ceq upsTest(ROM, Patch) =
+     upsTestDir(ROM, Patch, upsSrcSize(Patch), upsCrcSrc(Patch), "backward")
+     if gbLen(Patch) >= 18 /\ upsIsUps(Patch) /\ upsPatchCrcOk(Patch) /\
+        gbLen(ROM) == upsDstSize(Patch) /\ crc32(ROM) == upsCrcDst(Patch) .
+  eq upsTest(ROM, Patch) = "UPS: source mismatch" [owise] .
 
   op upsTestDir : GBStr GBStr Nat Nat String -> String .
-  eq upsTestDir(ROM, Patch, DstSz, Cr, Dir) =
-     if crc32(upsRun(ROM, Patch, DstSz)) == Cr
-     then "OK UPS " + Dir + " dst=" + string(DstSz, 10)
-     else "UPS: target CRC32 mismatch"
-     fi .
+  ceq upsTestDir(ROM, Patch, DstSz, Cr, Dir) =
+     "OK UPS " + Dir + " dst=" + string(DstSz, 10)
+     if crc32(upsRun(ROM, Patch, DstSz)) == Cr .
+  eq upsTestDir(ROM, Patch, DstSz, Cr, Dir) = "UPS: target CRC32 mismatch" [owise] .
 
   *** --- 3.3. Создание UPS -------------------------------------------
   op maxNat : Nat Nat -> Nat .
-  eq maxNat(N, M) = if N >= M then N else M fi .
+  ceq maxNat(N, M) = N if N >= M .
+  ceq maxNat(N, M) = M if N < M .
 
   op xorPairEq : GBStr GBStr -> GBStr .
   eq xorPairEq(eps, eps) = eps .
@@ -302,11 +359,12 @@ fmod GBC-PATCH is
 
   op upsHunksJump : Nat GBStr -> GBStr .
   eq upsHunksJump(Z, eps) = eps .
-  eq upsHunksJump(Z, Rest) =
-     if gbLen(takeNonZero(Rest)) == 0 then eps
-     else encodeNum(Z) ∙ takeNonZero(Rest) ∙ p(0)
-          ∙ upsHunks(drop(Rest, s(gbLen(takeNonZero(Rest)))))
-     fi .
+  ceq upsHunksJump(Z, Rest) = eps
+     if gbLen(takeNonZero(Rest)) == 0 .
+  ceq upsHunksJump(Z, Rest) =
+     encodeNum(Z) ∙ takeNonZero(Rest) ∙ p(0)
+     ∙ upsHunks(drop(Rest, s(gbLen(takeNonZero(Rest)))))
+     if gbLen(takeNonZero(Rest)) > 0 .
 
   op upsHead : GBStr GBStr GBStr -> GBStr .            *** src dst xor-строка
   eq upsHead(Src, Dst, X) =
@@ -351,6 +409,130 @@ fmod GBC-PATCH is
   op bpsBody : GBStr -> GBStr .                        *** поток действий
   eq bpsBody(S) = slice(S, bpsBodyOff(S), sd(gbLen(S), 12 + bpsBodyOff(S))) .
 
+  *** ------------------------------------------------------------------
+  *** Проверка структуры BPS до запуска действий.
+  *** ------------------------------------------------------------------
+  *** Неполный VLN нельзя трактовать как нулевой: это повреждённый патч.
+  op vlnComplete : GBStr -> Bool .
+  eq vlnComplete(eps) = false .
+  ceq vlnComplete(p(N) ∙ Rest) = true if N >= 128 .
+  ceq vlnComplete(p(N) ∙ Rest) = vlnComplete(Rest) if N < 128 .
+
+  op bpsActionKind : Nat -> Nat .
+  eq bpsActionKind(N) = N rem 4 .
+
+  op bpsActionLen : Nat -> Nat .
+  eq bpsActionLen(N) = (N quo 4) + 1 .
+
+  *** Body, source-size, target-size, source-relative, target-relative,
+  *** output-size-so-far.  SourceRead uses the output position directly;
+  *** SourceCopy and TargetCopy advance their own relative cursors.
+  op bpsValidBody : GBStr Nat Nat Nat Nat Nat -> Bool .
+  eq bpsValidBody(eps, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     OutPos == DstSz .
+  ceq bpsValidBody(p(N) ∙ Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidAction(nrVal(decodeNum(p(N) ∙ Rest, BIG)),
+                    nrRest(decodeNum(p(N) ∙ Rest, BIG)),
+                    SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     if vlnComplete(p(N) ∙ Rest) .
+  ceq bpsValidBody(p(N) ∙ Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) = false
+     if vlnComplete(p(N) ∙ Rest) == false .
+
+  op bpsValidAction : Nat GBStr Nat Nat Nat Nat Nat -> Bool .
+  ceq bpsValidAction(V, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidSourceRead(Rest, bpsActionLen(V), SrcSz, DstSz,
+                        SrcRel, DstRel, OutPos)
+     if bpsActionKind(V) == 0 .
+  ceq bpsValidAction(V, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidTargetRead(Rest, bpsActionLen(V), SrcSz, DstSz,
+                        SrcRel, DstRel, OutPos)
+     if bpsActionKind(V) == 1 .
+  ceq bpsValidAction(V, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidSourceAction(Rest, bpsActionLen(V), SrcSz, DstSz,
+                          SrcRel, DstRel, OutPos)
+     if bpsActionKind(V) == 2 .
+  ceq bpsValidAction(V, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidTargetAction(Rest, bpsActionLen(V), SrcSz, DstSz,
+                          SrcRel, DstRel, OutPos)
+     if bpsActionKind(V) == 3 .
+
+  op bpsValidSourceRead : GBStr Nat Nat Nat Nat Nat Nat -> Bool .
+  ceq bpsValidSourceRead(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidBody(Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos + Len)
+     if OutPos + Len <= SrcSz /\ OutPos + Len <= DstSz .
+  eq bpsValidSourceRead(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     = false [owise] .
+
+  op bpsValidTargetRead : GBStr Nat Nat Nat Nat Nat Nat -> Bool .
+  ceq bpsValidTargetRead(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidBody(drop(Rest, Len), SrcSz, DstSz, SrcRel, DstRel, OutPos + Len)
+     if gbLen(Rest) >= Len /\ OutPos + Len <= DstSz .
+  eq bpsValidTargetRead(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     = false [owise] .
+
+  op bpsValidSourceAction : GBStr Nat Nat Nat Nat Nat Nat -> Bool .
+  ceq bpsValidSourceAction(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidSourceCopy(nrVal(decodeNum(Rest, BIG)), Len,
+                        nrRest(decodeNum(Rest, BIG)),
+                        SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     if vlnComplete(Rest) .
+  eq bpsValidSourceAction(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     = false [owise] .
+
+  op bpsValidTargetAction : GBStr Nat Nat Nat Nat Nat Nat -> Bool .
+  ceq bpsValidTargetAction(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidTargetCopy(nrVal(decodeNum(Rest, BIG)), Len,
+                        nrRest(decodeNum(Rest, BIG)),
+                        SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     if vlnComplete(Rest) .
+  eq bpsValidTargetAction(Rest, Len, SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     = false [owise] .
+
+  op bpsValidSourceCopy : Nat Nat GBStr Nat Nat Nat Nat Nat -> Bool .
+  ceq bpsValidSourceCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) = false
+     if (Enc rem 2) == 1 /\ Enc quo 2 > SrcRel .
+  ceq bpsValidSourceCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidBody(Rest, SrcSz, DstSz,
+                  bpsRel(SrcRel, Enc) + Len, DstRel, OutPos + Len)
+     if (Enc rem 2) == 0 /\
+        bpsRel(SrcRel, Enc) + Len <= SrcSz /\ OutPos + Len <= DstSz .
+  ceq bpsValidSourceCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidBody(Rest, SrcSz, DstSz,
+                  bpsRel(SrcRel, Enc) + Len, DstRel, OutPos + Len)
+     if (Enc rem 2) == 1 /\ Enc quo 2 <= SrcRel /\
+        bpsRel(SrcRel, Enc) + Len <= SrcSz /\ OutPos + Len <= DstSz .
+  eq bpsValidSourceCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     = false [owise] .
+
+  op bpsValidTargetCopy : Nat Nat GBStr Nat Nat Nat Nat Nat -> Bool .
+  ceq bpsValidTargetCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) = false
+     if (Enc rem 2) == 1 /\ Enc quo 2 > DstRel .
+  ceq bpsValidTargetCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidBody(Rest, SrcSz, DstSz,
+                  SrcRel, bpsRel(DstRel, Enc) + Len, OutPos + Len)
+     if (Enc rem 2) == 0 /\ bpsRel(DstRel, Enc) < OutPos /\
+        OutPos + Len <= DstSz .
+  ceq bpsValidTargetCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos) =
+     bpsValidBody(Rest, SrcSz, DstSz,
+                  SrcRel, bpsRel(DstRel, Enc) + Len, OutPos + Len)
+     if (Enc rem 2) == 1 /\ Enc quo 2 <= DstRel /\
+        bpsRel(DstRel, Enc) < OutPos /\ OutPos + Len <= DstSz .
+  eq bpsValidTargetCopy(Enc, Len, Rest, SrcSz, DstSz, SrcRel, DstRel, OutPos)
+     = false [owise] .
+
+  op bpsHeaderComplete : GBStr -> Bool .
+  eq bpsHeaderComplete(S) =
+     vlnComplete(drop(S, 4)) and
+     vlnComplete(nrRest(decodeNum(drop(S, 4), BIG))) and
+     vlnComplete(nrRest(decodeNum(nrRest(decodeNum(drop(S, 4), BIG)), BIG))) .
+
+  op bpsValidPatch : GBStr -> Bool .
+  ceq bpsValidPatch(S) =
+     bpsValidBody(bpsBody(S), bpsSrcSize(S), bpsDstSize(S), 0, 0, 0)
+     if gbLen(S) >= 19 /\ bpsIsBps(S) /\ bpsHeaderComplete(S) /\
+        gbLen(bpsAfterMeta(S)) >= bpsMetaSize(S) + 12 .
+  eq bpsValidPatch(S) = false [owise] .
+
   op bpsCrcSrc : GBStr -> Nat .
   eq bpsCrcSrc(S) = rdLE32(S, sd(gbLen(S), 12)) .
 
@@ -364,12 +546,17 @@ fmod GBC-PATCH is
   eq bpsPatchCrcOk(S) = crc32(take(S, sd(gbLen(S), 4))) == bpsCrcPatch(S) .
 
   op bpsCheck : GBStr -> String .
-  eq bpsCheck(S) =
-     if gbLen(S) < 19 then "BPS: truncated"
-     else if not bpsIsBps(S) then "BPS: bad magic"
-     else if not bpsPatchCrcOk(S) then "BPS: patch CRC32 mismatch"
-     else bpsDesc(S)
-     fi fi fi .
+  ceq bpsCheck(S) = "BPS: truncated" if gbLen(S) < 19 .
+  ceq bpsCheck(S) = "BPS: bad magic"
+     if gbLen(S) >= 19 /\ bpsIsBps(S) == false .
+  ceq bpsCheck(S) = "BPS: patch CRC32 mismatch"
+     if gbLen(S) >= 19 /\ bpsIsBps(S) /\ bpsPatchCrcOk(S) == false .
+  ceq bpsCheck(S) = "BPS: invalid action stream"
+     if gbLen(S) >= 19 /\ bpsIsBps(S) /\ bpsPatchCrcOk(S) /\
+        bpsValidPatch(S) == false .
+  ceq bpsCheck(S) = bpsDesc(S)
+     if gbLen(S) >= 19 /\ bpsIsBps(S) /\ bpsPatchCrcOk(S) /\
+        bpsValidPatch(S) .
 
   op bpsDesc : GBStr -> String .
   eq bpsDesc(S) =
@@ -378,11 +565,10 @@ fmod GBC-PATCH is
      " crcDst=" + hex8(bpsCrcDst(S)) + " crcPatch=" + hex8(bpsCrcPatch(S)) .
 
   op bpsInfo : GBStr -> String .
-  eq bpsInfo(S) =
-     if bpsIsBps(S)
-     then "BPS1 src=" + string(bpsSrcSize(S), 10) + " dst=" + string(bpsDstSize(S), 10)
-     else "not a BPS1 patch"
-     fi .
+  ceq bpsInfo(S) =
+     "BPS1 src=" + string(bpsSrcSize(S), 10) + " dst=" + string(bpsDstSize(S), 10)
+     if bpsIsBps(S) .
+  eq bpsInfo(S) = "not a BPS1 patch" [owise] .
 
   *** --- 4.2. Применение ---------------------------------------------
   *** Copy-примитивы: одна и та же функция, меняется только источник.
@@ -399,7 +585,8 @@ fmod GBC-PATCH is
      copyGrow(Out ∙ p(at(Out, From)), s(From), M) .
 
   op bpsRel : Nat Nat -> Nat .                          *** rel закодированное
-  eq bpsRel(N, V) = if (V rem 2) == 1 then sd(N, V quo 2) else N + (V quo 2) fi .
+  ceq bpsRel(N, V) = sd(N, V quo 2) if (V rem 2) == 1 .
+  ceq bpsRel(N, V) = N + (V quo 2) if (V rem 2) == 0 .
 
   op bpsGo : GBStr GBStr GBStr Nat Nat -> GBStr .      *** src out body sRel dRel
   eq bpsGo(Src, Out, eps, SrcRel, DstRel) = Out .
@@ -432,62 +619,81 @@ fmod GBC-PATCH is
      bpsGo(Src, copyGrow(Out, NewRel, Len), Rest2, SrcRel, NewRel + Len) .
 
   op bpsApply : GBStr GBStr -> GBStr .                 *** rom patch
-  eq bpsApply(ROM, Patch) =
-     if gbLen(Patch) < 19 then ROM
-     else if not bpsIsBps(Patch) then ROM
-     else if not bpsPatchCrcOk(Patch) then ROM
-     else if gbLen(ROM) == bpsSrcSize(Patch) and crc32(ROM) == bpsCrcSrc(Patch)
-          then bpsFin(take(bpsGo(ROM, eps, bpsBody(Patch), 0, 0), bpsDstSize(Patch)),
-                      bpsCrcDst(Patch))
-          else ROM
-          fi fi fi fi .
+  ceq bpsApply(ROM, Patch) =
+     bpsFin(ROM,
+            take(bpsGo(ROM, eps, bpsBody(Patch), 0, 0), bpsDstSize(Patch)),
+            bpsCrcDst(Patch))
+     if gbLen(Patch) >= 19 /\ bpsIsBps(Patch) /\ bpsPatchCrcOk(Patch) /\
+        bpsValidPatch(Patch) /\ gbLen(ROM) == bpsSrcSize(Patch) /\
+        crc32(ROM) == bpsCrcSrc(Patch) .
+  eq bpsApply(ROM, Patch) = ROM [owise] .
 
-  op bpsFin : GBStr Nat -> GBStr .
-  eq bpsFin(Out, Cr) = if crc32(Out) == Cr then Out else eps fi .
+  op bpsFin : GBStr GBStr Nat -> GBStr .
+  ceq bpsFin(ROM, Out, Cr) = Out if crc32(Out) == Cr .
+  eq bpsFin(ROM, Out, Cr) = ROM [owise] .
 
   op bpsTest : GBStr GBStr -> String .
-  eq bpsTest(ROM, Patch) =
-     if gbLen(Patch) < 19 then "BPS: truncated"
-     else if not bpsIsBps(Patch) then "BPS: bad magic"
-     else if not bpsPatchCrcOk(Patch) then "BPS: patch CRC32 mismatch"
-     else if gbLen(ROM) == bpsSrcSize(Patch) and crc32(ROM) == bpsCrcSrc(Patch)
-          then bpsTestRun(take(bpsGo(ROM, eps, bpsBody(Patch), 0, 0), bpsDstSize(Patch)),
-                          bpsCrcDst(Patch), bpsDstSize(Patch))
-          else "BPS: source mismatch"
-          fi fi fi fi .
+  ceq bpsTest(ROM, Patch) = "BPS: truncated" if gbLen(Patch) < 19 .
+  ceq bpsTest(ROM, Patch) = "BPS: bad magic"
+     if gbLen(Patch) >= 19 /\ bpsIsBps(Patch) == false .
+  ceq bpsTest(ROM, Patch) = "BPS: patch CRC32 mismatch"
+     if gbLen(Patch) >= 19 /\ bpsIsBps(Patch) /\
+        bpsPatchCrcOk(Patch) == false .
+  ceq bpsTest(ROM, Patch) = "BPS: invalid action stream"
+     if gbLen(Patch) >= 19 /\ bpsIsBps(Patch) /\ bpsPatchCrcOk(Patch) /\
+        bpsValidPatch(Patch) == false .
+  ceq bpsTest(ROM, Patch) =
+     bpsTestRun(take(bpsGo(ROM, eps, bpsBody(Patch), 0, 0), bpsDstSize(Patch)),
+                bpsCrcDst(Patch), bpsDstSize(Patch))
+     if gbLen(Patch) >= 19 /\ bpsIsBps(Patch) /\ bpsPatchCrcOk(Patch) /\
+        bpsValidPatch(Patch) /\ gbLen(ROM) == bpsSrcSize(Patch) /\
+        crc32(ROM) == bpsCrcSrc(Patch) .
+  ceq bpsTest(ROM, Patch) = "BPS: source mismatch"
+     if gbLen(Patch) >= 19 /\ bpsIsBps(Patch) /\ bpsPatchCrcOk(Patch) /\
+        bpsValidPatch(Patch) /\ gbLen(ROM) == bpsSrcSize(Patch) /\
+        crc32(ROM) =/= bpsCrcSrc(Patch) .
+  ceq bpsTest(ROM, Patch) = "BPS: source mismatch"
+     if gbLen(Patch) >= 19 /\ bpsIsBps(Patch) /\ bpsPatchCrcOk(Patch) /\
+        bpsValidPatch(Patch) /\ gbLen(ROM) =/= bpsSrcSize(Patch) .
 
   op bpsTestRun : GBStr Nat Nat -> String .
-  eq bpsTestRun(Out, Cr, DstSz) =
-     if crc32(Out) == Cr then "OK BPS dst=" + string(DstSz, 10)
-     else "BPS: target CRC32 mismatch"
-     fi .
+  ceq bpsTestRun(Out, Cr, DstSz) =
+     "OK BPS dst=" + string(DstSz, 10) if crc32(Out) == Cr .
+  eq bpsTestRun(Out, Cr, DstSz) = "BPS: target CRC32 mismatch" [owise] .
 
   *** --- 4.3. Создание BPS (схема SourceRead / TargetRead) -----------
   op bpsMatchRun : GBStr GBStr Nat -> Nat .
-  eq bpsMatchRun(Src, Dst, N) =
-     if N >= gbLen(Dst) or N >= gbLen(Src) then 0
-     else if at(Src, N) == at(Dst, N) then 1 + bpsMatchRun(Src, Dst, N + 1)
-     else 0
-     fi fi .
+  ceq bpsMatchRun(Src, Dst, N) = 0
+     if N >= gbLen(Dst) .
+  ceq bpsMatchRun(Src, Dst, N) = 0
+     if N >= gbLen(Src) .
+  ceq bpsMatchRun(Src, Dst, N) = 1 + bpsMatchRun(Src, Dst, N + 1)
+     if N < gbLen(Dst) /\ N < gbLen(Src) /\
+        at(Src, N) == at(Dst, N) .
+  eq bpsMatchRun(Src, Dst, N) = 0 [owise] .
 
   op bpsDiffRun : GBStr GBStr Nat -> Nat .
-  eq bpsDiffRun(Src, Dst, N) =
-     if N >= gbLen(Dst) then 0
-     else if N < gbLen(Src) and at(Src, N) == at(Dst, N) then 0
-     else 1 + bpsDiffRun(Src, Dst, N + 1)
-     fi fi .
+  ceq bpsDiffRun(Src, Dst, N) = 0 if N >= gbLen(Dst) .
+  ceq bpsDiffRun(Src, Dst, N) = 0
+     if N < gbLen(Dst) /\ N < gbLen(Src) /\
+        at(Src, N) == at(Dst, N) .
+  ceq bpsDiffRun(Src, Dst, N) = 1 + bpsDiffRun(Src, Dst, N + 1)
+     if N < gbLen(Dst) /\ N >= gbLen(Src) .
+  ceq bpsDiffRun(Src, Dst, N) = 1 + bpsDiffRun(Src, Dst, N + 1)
+     if N < gbLen(Dst) /\ N < gbLen(Src) /\
+        at(Src, N) =/= at(Dst, N) .
 
   op bpsEnc : GBStr GBStr Nat -> GBStr .
-  eq bpsEnc(Src, Dst, N) =
-     if N >= gbLen(Dst) then eps
-     else if bpsMatchRun(Src, Dst, N) > 0
-          then encodeNum(sd(bpsMatchRun(Src, Dst, N), 1) * 4) ∙
-               bpsEnc(Src, Dst, N + bpsMatchRun(Src, Dst, N))
-          else encodeNum(sd(bpsDiffRun(Src, Dst, N), 1) * 4 + 1) ∙
-               slice(Dst, N, bpsDiffRun(Src, Dst, N)) ∙
-               bpsEnc(Src, Dst, N + bpsDiffRun(Src, Dst, N))
-          fi
-     fi .
+  ceq bpsEnc(Src, Dst, N) = eps if N >= gbLen(Dst) .
+  ceq bpsEnc(Src, Dst, N) =
+     encodeNum(sd(bpsMatchRun(Src, Dst, N), 1) * 4) ∙
+     bpsEnc(Src, Dst, N + bpsMatchRun(Src, Dst, N))
+     if N < gbLen(Dst) /\ bpsMatchRun(Src, Dst, N) > 0 .
+  ceq bpsEnc(Src, Dst, N) =
+     encodeNum(sd(bpsDiffRun(Src, Dst, N), 1) * 4 + 1) ∙
+     slice(Dst, N, bpsDiffRun(Src, Dst, N)) ∙
+     bpsEnc(Src, Dst, N + bpsDiffRun(Src, Dst, N))
+     if N < gbLen(Dst) /\ bpsMatchRun(Src, Dst, N) == 0 .
 
   op bpsSeal : GBStr GBStr GBStr -> GBStr .
   eq bpsSeal(B, Src, Dst) =
@@ -507,8 +713,8 @@ fmod GBC-PATCH is
   eq actionName(3) = "TargetCopy" .
 
   op bpsDisasm : GBStr -> String .
-  eq bpsDisasm(S) =
-     if bpsIsBps(S) then bpsDisGo(bpsBody(S)) else "not a BPS1 patch" fi .
+  ceq bpsDisasm(S) = bpsDisGo(bpsBody(S)) if bpsIsBps(S) .
+  eq bpsDisasm(S) = "not a BPS1 patch" [owise] .
 
   op bpsDisGo : GBStr -> String .
   eq bpsDisGo(eps) = "" .
@@ -535,27 +741,24 @@ fmod GBC-PATCH is
   *** 5. Общий диспетчер
   *** ==================================================================
   op patchType : GBStr -> String .
-  eq patchType(S) =
-     if gbLen(S) >= 5 and take(S, 5) == IPS-MAGIC then "IPS"
-     else if bpsIsBps(S) then "BPS"
-     else if upsIsUps(S) then "UPS"
-     else "unknown"
-     fi fi fi .
+  ceq patchType(S) = "IPS"
+     if gbLen(S) >= 5 /\ take(S, 5) == IPS-MAGIC .
+  ceq patchType(S) = "BPS" if bpsIsBps(S) .
+  ceq patchType(S) = "UPS" if upsIsUps(S) .
+  eq patchType(S) = "unknown" [owise] .
 
   op patchApply : GBStr GBStr -> GBStr .               *** rom patch
-  eq patchApply(ROM, S) =
-     if gbLen(S) >= 5 and take(S, 5) == IPS-MAGIC then ipsApply(ROM, S)
-     else if bpsIsBps(S) then bpsApply(ROM, S)
-     else if upsIsUps(S) then upsApply(ROM, S)
-     else ROM
-     fi fi fi .
+  ceq patchApply(ROM, S) = ipsApply(ROM, S)
+     if gbLen(S) >= 5 /\ take(S, 5) == IPS-MAGIC .
+  ceq patchApply(ROM, S) = bpsApply(ROM, S) if bpsIsBps(S) .
+  ceq patchApply(ROM, S) = upsApply(ROM, S) if upsIsUps(S) .
+  eq patchApply(ROM, S) = ROM [owise] .
 
   op patchInfo : GBStr -> String .
-  eq patchInfo(S) =
-     if gbLen(S) >= 5 and take(S, 5) == IPS-MAGIC then "IPS recs=" + string(ipsRecs(S), 10)
-     else if bpsIsBps(S) then bpsCheck(S)
-     else if upsIsUps(S) then upsCheck(S)
-     else "unknown patch format"
-     fi fi fi .
+  ceq patchInfo(S) = "IPS recs=" + string(ipsRecs(S), 10)
+     if gbLen(S) >= 5 /\ take(S, 5) == IPS-MAGIC .
+  ceq patchInfo(S) = bpsCheck(S) if bpsIsBps(S) .
+  ceq patchInfo(S) = upsCheck(S) if upsIsUps(S) .
+  eq patchInfo(S) = "unknown patch format" [owise] .
 
 endfm

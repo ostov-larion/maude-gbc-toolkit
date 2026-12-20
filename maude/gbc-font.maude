@@ -302,12 +302,16 @@ fmod GBC-FONT is
             rawGlyphs(drop(B, H), W, H, First + 1, sd(Count, 1))) [owise] .
 
   *** PSF1: байты 0..1 -- 0x36 0x04, байт 2 -- режим, байт 3 -- размер
-  *** символа в байтах, далее count*size байт глифов (256 или 512).
+  *** символа в байтах; bit 0 режима означает 512 глифов вместо 256.
+  op psf1Count : Nat -> Nat .
+  ceq psf1Count(N) = 512 if (N rem 2) == 1 .
+  ceq psf1Count(N) = 256 if (N rem 2) == 0 .
+
   op psf1Glyphs : GBStr -> GSet .
-  eq psf1Glyphs(B) =
-     if at(B, 0) == 54 and at(B, 1) == 4 then
-        rawGlyphs(drop(B, 4), 8, at(B, 3), 0, 256)
-     else gsnil fi .
+  ceq psf1Glyphs(B) =
+     rawGlyphs(drop(B, 4), 8, at(B, 3), 0, psf1Count(at(B, 2)))
+     if at(B, 0) == 54 /\ at(B, 1) == 4 .
+  eq psf1Glyphs(B) = gsnil [owise] .
 
   *** ==================================================================
   *** 5. Адаптация под стиль нативных шрифтов Game Boy
