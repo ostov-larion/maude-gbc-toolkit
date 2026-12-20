@@ -205,8 +205,11 @@ fmod GBC-HEADER is
      else "DMG" fi fi .
 
   *** Сводка заголовка одной строкой.
-  op ckPart : Bool Nat -> String .                    *** (ok, значение в hex)
+  op ckPart : Bool Nat -> String .                    *** 8-битный checksum
   eq ckPart(B, N) = (if B then "OK" else "BAD" fi) + ":" + hex(N) .
+
+  op ckPart16 : Bool Nat -> String .                  *** 16-битный checksum
+  eq ckPart16(B, N) = (if B then "OK" else "BAD" fi) + ":" + hex4(N) .
 
   op headerInfo : GBStr -> String .
   eq headerInfo(ROM) =
@@ -218,7 +221,7 @@ fmod GBC-HEADER is
      " ver=" + string(gbVersion(ROM), 16) +
      " hdrCk=" + ckPart(hdrChecksumOk(ROM), gbHeaderChecksum(ROM)) +
      " calc=" + hex(hdrChecksumCalc(ROM)) +
-     " globCk=" + ckPart(globalChecksumOk(ROM), gbGlobalChecksum(ROM)) +
+     " globCk=" + ckPart16(globalChecksumOk(ROM), gbGlobalChecksum(ROM)) +
      " calc=" + hex4(globalChecksumCalc(ROM)) .
 
   *** ------------------------------------------------------------------

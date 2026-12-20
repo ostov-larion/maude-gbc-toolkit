@@ -194,9 +194,10 @@ reduce gbTitle(setTitle(goodRom, "NEW")) == "NEW" .
 reduce gbCgbFlag(setCgbFlag(goodRom, 128)) == 128 .
 reduce gbCartType(setCartType(goodRom, 1)) == 1 .
 reduce gbTitle(setCgbFlag(goodRom, 128)) == "TESTGAME" .     *** флаг не портит title
+reduce ckPart16(true, 51200) == "OK:c800" .
 reduce headerInfo(goodRom) ==
    "title=[TESTGAME] platform=DMG cart=MBC5+RAM+BATTERY rom=32KB ram=0B"
-   + " ver=0 hdrCk=OK:12 calc=12 globCk=OK:e7 calc=02e7" .
+   + " ver=0 hdrCk=OK:12 calc=12 globCk=OK:02e7 calc=02e7" .
 
 *** ---------------------------------------------------------------------------
 *** Банки и адресное пространство
