@@ -1,0 +1,482 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-font.maude
+***
+***  Растровые шрифты: импорт, разбор, адаптация под стиль нативных шрифтов
+***  Game Boy, сборка тайлов и вставка в ROM.
+***
+***  Модель глифа:
+***      gl(w, h, rows) -- ширина w (пикселей, <= 8), высота h (строк),
+***      rows -- GBStr из h байт, байт y -- строка пикселей: бит 7 = x 0,
+***      то есть слева направо от старшего бита к младшему. Это то же
+***      соглашение, что у 2bpp-тайлов Game Boy (см. gbc-gfx.maude) и у
+***      сырых шрифтов FON/FNT/PSF.
+***
+***  Импорт:
+***      * BDF (Adobe Glyph Bitmap Distribution Format) -- текстовый разбор:
+***        строки ENCODING / BBX / BITMAP ... ENDCHAR; ширина <= 8,
+***        высота любая (лишние строки отбрасываются или центрируются);
+***      * сырой бинарный шрифт (FON/FNT/PSF/1bpp-блок ROM) через hex-байты:
+***        rawGlyphs(bytes, width, height, firstCode, count);
+***      * PSF1 -- заголовок 0x36, размер символа и число глифов.
+***
+***  Адаптация под стиль нативных шрифтов Game Boy (8x8, 1 бит, без
+***  сглаживания, буквы прижаты к базовой линии):
+***      glTrim   -- убрать пустые строки сверху и снизу;
+***      glFitTop -- оставить верхние 8 строк;
+***      glCenter -- отрисованные строки по центру поля 8x8;
+***      glTop    -- отрисованные строки к верху поля 8x8;
+***      glBold   -- утолщение на 1 пиксель вправо, row | (row >> 1);
+***      gsAdapt(S, mode) -- применить режим ко всем глифам набора:
+***          0 -- как есть, обрезка до 8x8 по верху;
+***          1 -- обрезка пустых строк и центровка в 8x8;
+***          2 -- то же и жирный;
+***          3 -- как есть и жирный;
+***          4 -- обрезка пустых строк и прижатие к верху 8x8.
+***
+***  Рендер:
+***      tile1FromGlyph(G)      -- 1bpp-тайл: 8 байт, строка на байт
+***                               как gfx/font/font.1bpp в pokered
+***      tile2FromGlyph(G, ink) -- 2bpp-тайл GB: 16 байт, пары lo/hi;
+***                               ink 1..3 -- номер цвета чернил, фон 0;
+***      fontTiles(S, first, count, ink) -- блок 2bpp-тайлов по кодам;
+***      fontTiles1(S, first, count)     -- блок 1bpp-тайлов по кодам.
+***
+***  ROM:
+***      insertFontTiles(ROM, tiles, bank, off) -- записать блок в банк;
+***      insertFontTilesAuto(ROM, tiles, bank)  -- в свободный хвост банка;
+***      fontPatch(tiles, bank, off, ptrOff)    -- скрипт Patch: данные +
+***                               указатель на блок в банке;
+***      fontPatchAuto(ROM, tiles, bank, ptrOff).
+***
+***  Прочее: glyphArt / gsArt (ASCII-арт), fontTbl (карта символов .tbl).
+***
+******************************************************************************
+
+load gbc-bits.maude .
+load gbc-romtext.maude .
+
+fmod GBC-FONT is
+  protecting GBC-BITS .
+  protecting GBC-ROMTEXT .
+
+  var  G : Glyph .
+  var  F : FindResult .
+  var  G1 : Glyph .
+  var  S : GSet .
+  var  B : GBStr .
+  var  T : GBStr .
+  var  R : GBStr .
+  var  X : String .
+  var  L : String .
+  var  P : String .
+  var  N : Nat .
+  var  M : Nat .
+  var  K : Nat .
+  var  W : Nat .
+  var  H : Nat .
+  var  Y : Nat .
+  var  C : Nat .
+  var  D : Nat .
+  var  Ink : Nat .
+  var  First : Nat .
+  var  Count : Nat .
+  var  Mode : Nat .
+  var  Bank : Nat .
+  var  Off : Nat .
+  var  PtrOff : Nat .
+  var  Code : Nat .
+  var  H2 : Nat .
+  var  W2 : Nat .
+  var  Top : Nat .
+  var  Acc : GBStr .
+  var  Byte : Nat .
+  var  BitF : Nat .
+  var  AccS : GSet .
+
+  *** ==================================================================
+  *** 1. Глиф
+  *** ==================================================================
+  sort Glyph .
+  op gl : Nat Nat GBStr -> Glyph [ctor] .            *** width height rows
+
+  op glW : Glyph -> Nat .
+  eq glW(gl(W, H, R)) = W .
+
+  op glH : Glyph -> Nat .
+  eq glH(gl(W, H, R)) = H .
+
+  op glRows : Glyph -> GBStr .
+  eq glRows(gl(W, H, R)) = R .
+
+  *** Пустой глиф 8x8.
+  op glyphEmpty : -> Glyph .
+  eq glyphEmpty = gl(8, 8, zeros(8)) .
+
+  *** Маска ширины: биты левее w оставляем, хвост справа гасим.
+  op maskW : Nat -> Nat .
+  eq maskW(W) = if W >= 8 then 255 else (255 quo pow2b(sd(8, W))) * pow2b(sd(8, W)) fi .
+
+  *** Пиксель (x, y): 1 -- чернила, 0 -- фон. Вне глифа -- 0.
+  op glPix : Glyph Nat Nat -> Nat .
+  eq glPix(gl(W, H, R), N, M) =
+     if N < W and M < H then bits(at(R, M), sd(7, N), 1) else 0 fi .
+
+  *** Строка глифа как байт; строки за пределами высоты -- 0.
+  op glRowByte : Glyph Nat -> Nat .
+  eq glRowByte(gl(W, H, R), Y) =
+     if Y < H then at(R, Y) & maskW(W) else 0 fi .
+
+  *** Собрать глиф из набора строк: ровно h байт (лишнее отброшено,
+  *** недостающее дополнено нулями).
+  op fitRows : GBStr Nat -> GBStr .
+  eq fitRows(R, 0) = eps .
+  eq fitRows(R, H) = p(at(R, 0)) ∙ fitRows(drop(R, 1), sd(H, 1)) [owise] .
+
+  op mkGlyph : Nat Nat GBStr -> Glyph .
+  eq mkGlyph(W, H, R) = gl(W, H, fitRows(R, H)) .
+
+  *** ==================================================================
+  *** 2. Набор глифов: список (код, глиф), свежие сверху
+  *** ==================================================================
+  sort GSet .
+  op gsnil : -> GSet [ctor] .
+  op gscons : Nat Glyph GSet -> GSet [ctor] .
+
+  *** Добавить глиф; коды вне 0..255 игнорируются (ENCODING -1 и т. п.).
+  op gsAdd : GSet Nat Glyph -> GSet .
+  eq gsAdd(S, Code, G) = if Code <= 255 then gscons(Code, G, S) else S fi .
+
+  op gsSize : GSet -> Nat .
+  eq gsSize(gsnil) = 0 .
+  eq gsSize(gscons(Code, G, S)) = 1 + gsSize(S) .
+
+  op gsHas : GSet Nat -> Bool .
+  eq gsHas(gsnil, Code) = false .
+  eq gsHas(gscons(Code, G, S), Code) = true .
+  eq gsHas(gscons(D, G, S), Code) = gsHas(S, Code) [owise] .
+
+  *** Глиф по коду; если кода нет -- пустой 8x8.
+  op gsFind : GSet Nat -> Glyph .
+  eq gsFind(gsnil, Code) = glyphEmpty .
+  eq gsFind(gscons(Code, G, S), Code) = G .
+  eq gsFind(gscons(D, G, S), Code) = gsFind(S, Code) [owise] .
+
+  *** ==================================================================
+  *** 3. Разбор BDF
+  *** ==================================================================
+  *** Обход текста позиционный: индекс i, поиск конца строки от i.
+  *** Так substr копирует только саму строку (единицы символов), а не
+  *** весь хвост файла -- разбор большого BDF остаётся линейным.
+  op frNat : FindResult -> Nat .
+  eq frNat(F) = F .
+
+  *** Позиция первого перевода строки начиная с i (или length, если нет).
+  op nlFrom : String Nat -> Nat .
+  eq nlFrom(X, N) =
+     if N >= length(X) then length(X)
+     else if find(substr(X, N, 1), char(10), 0) == 0 then N
+     else nlFrom(X, s(N)) fi fi .
+
+  *** Первая строка (без CR/LF) и позиция начала следующей строки.
+  sort Ln .
+  op ln : String Nat -> Ln [ctor] .
+  op lnText : Ln -> String .
+  eq lnText(ln(X, N)) = X .
+  op lnNext : Ln -> Nat .
+  eq lnNext(ln(X, N)) = N .
+
+  op lineAt : String Nat -> Ln .
+  eq lineAt(X, N) =
+     if N >= length(X) then ln("", N)
+     else ln(substr(X, N, sd(nlFrom(X, N), N)), nlFrom(X, N) + 1) fi .
+
+  *** Сколько символов в строке (без CR/LF) -- для обрезки CR.
+  op trimCR : String -> String .
+  eq trimCR(X) = if length(X) > 0 and substr(X, sd(length(X), 1), 1) == char(13)
+                 then substr(X, 0, sd(length(X), 1)) else X fi .
+
+  *** Начинается ли строка с префикса.
+  op sPref : String String -> Bool .
+  eq sPref(X, P) = (find(X, P, 0) == 0) .
+
+  *** Первое число в начале строки (ведущие пробелы пропускаются).
+  op leadNum : String -> Nat .
+  eq leadNum(X) =
+     if length(X) == 0 then 0
+     else if substr(X, 0, 1) == " " then leadNum(substr(X, 1, length(X)))
+     else if isDigitC(substr(X, 0, 1)) then leadNumGo(X, 0) else 0 fi fi fi .
+
+  op isDigitC : String -> Bool .
+  eq isDigitC(X) = (length(X) == 1)
+     and (substr(X, 0, 1) >= "0") and (substr(X, 0, 1) <= "9") .
+
+  op leadNumGo : String Nat -> Nat .
+  eq leadNumGo(X, N) =
+     if length(X) == 0 then N
+     else if isDigitC(substr(X, 0, 1)) then
+             leadNumGo(substr(X, 1, length(X)), N * 10 + sd(ascii(substr(X, 0, 1)), 48))
+          else N fi fi .
+
+  *** Отрезать ведущие пробелы и ровно одно первое число.
+  op dropDigits : String -> String .
+  eq dropDigits(X) =
+     if length(X) == 0 then ""
+     else if isDigitC(substr(X, 0, 1)) then dropDigits(substr(X, 1, length(X)))
+     else X fi fi .
+
+  op dropNum : String -> String .
+  eq dropNum(X) =
+     if length(X) == 0 then ""
+     else if substr(X, 0, 1) == " " then dropNum(substr(X, 1, length(X)))
+     else dropDigits(X) fi fi .
+
+  *** Значение после ключевого слова: "ENCODING 65" -> 65, "ENCODING -1" -> 999.
+  op encVal : String -> Nat .
+  eq encVal(X) =
+     if length(X) <= 9 then 999
+     else if substr(X, 9, 1) == "-" then 999
+     else leadNum(substr(X, 9, sd(length(X), 9))) fi fi .
+
+  *** Строка BITMAP: hex-байты. Берём первый байт (старшие 8 пикселей).
+  op isHexLine : String -> Bool .
+  eq isHexLine(X) =
+     (length(X) >= 2) and
+     isHexC(substr(X, 0, 1)) and isHexC(substr(X, 1, 1)) .
+
+  op isHexC : String -> Bool .
+  eq isHexC(X) =
+     (length(X) == 1) and
+     (((substr(X, 0, 1) >= "0") and (substr(X, 0, 1) <= "9"))
+      or ((substr(X, 0, 1) >= "A") and (substr(X, 0, 1) <= "F"))
+      or ((substr(X, 0, 1) >= "a") and (substr(X, 0, 1) <= "f"))) .
+
+  op lineByte : String -> Nat .
+  eq lineByte(X) = hexVal(substr(X, 0, 1)) * 16 + hexVal(substr(X, 1, 1)) .
+
+  *** Состояние разбора: код, ширина BBX, высота BBX, строки, флаг BITMAP, набор.
+  sort BSt .
+  var  ST : BSt .
+  op bst : Nat Nat Nat GBStr Nat GSet -> BSt [ctor] .
+
+  op bstSet : BSt -> GSet .
+  eq bstSet(bst(C, W, H, R, BitF, S)) = S .
+
+  *** Обработка одной строки BDF.
+  op bdfStep : String BSt -> BSt .
+  eq bdfStep(L, bst(C, W, H, R, BitF, S)) =
+     if sPref(L, "ENCODING") then bst(encVal(L), W, H, R, BitF, S)
+     else if sPref(L, "BBX") then bst(C, bbxW(L), bbxH(L), R, BitF, S)
+     else if sPref(L, "BITMAP") then bst(C, W, H, eps, 1, S)
+     else if sPref(L, "ENDCHAR") then bst(0, 0, 0, eps, 0, gsAdd(S, C, mkGlyph(W, H, R)))
+     else if BitF == 1 and isHexLine(L) then bst(C, W, H, R ∙ p(lineByte(L)), BitF, S)
+     else bst(C, W, H, R, BitF, S) fi fi fi fi fi .
+
+  *** Ширина и высота из строки BBX: "BBX 8 16 0 -4".
+  op bbxW : String -> Nat .
+  eq bbxW(L) = leadNum(substr(L, 3, sd(length(L), 3))) .
+
+  op bbxH : String -> Nat .
+  eq bbxH(L) = leadNum(dropNum(substr(L, 3, sd(length(L), 3)))) .
+
+  op bdfGo : String Nat BSt -> GSet .
+  eq bdfGo(X, N, ST) =
+     if N >= length(X) then bstSet(ST)
+     else bdfGo(X, lnNext(lineAt(X, N)),
+                bdfStep(trimCR(lnText(lineAt(X, N))), ST)) fi .
+
+  *** Разбор всего текста BDF в набор глифов.
+  op bdfParse : String -> GSet .
+  eq bdfParse(X) = bdfGo(X, 0, bst(0, 0, 0, eps, 0, gsnil)) .
+
+  *** ==================================================================
+  *** 4. Сырые шрифты: FON/FNT/PSF/1bpp-блок
+  *** ==================================================================
+  *** rawGlyphs(bytes, width, height, firstCode, count): каждый глиф
+  *** занимает ceil(width/8) байт на строку, big-endian биты; берём
+  *** левый байт строки (width <= 8).
+  op rawGlyphs : GBStr Nat Nat Nat Nat -> GSet .
+  eq rawGlyphs(B, W, H, First, 0) = gsnil .
+  eq rawGlyphs(B, W, H, First, Count) =
+     gscons(First, mkGlyph(W, H, take(B, H)),
+            rawGlyphs(drop(B, H), W, H, First + 1, sd(Count, 1))) [owise] .
+
+  *** PSF1: байты 0..1 -- 0x36 0x04, байт 2 -- режим, байт 3 -- размер
+  *** символа в байтах, далее count*size байт глифов (256 или 512).
+  op psf1Glyphs : GBStr -> GSet .
+  eq psf1Glyphs(B) =
+     if at(B, 0) == 54 and at(B, 1) == 4 then
+        rawGlyphs(drop(B, 4), 8, at(B, 3), 0, 256)
+     else gsnil fi .
+
+  *** ==================================================================
+  *** 5. Адаптация под стиль нативных шрифтов Game Boy
+  *** ==================================================================
+  *** Убрать пустые строки сверху и снизу.
+  op glTrimTop : GBStr Nat -> Nat .
+  eq glTrimTop(R, Y) =
+     if Y >= gbLen(R) then gbLen(R)
+     else if at(R, Y) == 0 then glTrimTop(R, s(Y)) else Y fi fi .
+
+  op glTrimBot : GBStr Nat -> Nat .
+  eq glTrimBot(R, 0) = 0 .
+  eq glTrimBot(R, Y) =
+     if at(R, sd(Y, 1)) == 0 then glTrimBot(R, sd(Y, 1)) else Y fi .
+
+  *** Срез строк с a по b-1.
+  op rowsFrom : GBStr Nat Nat -> GBStr .
+  eq rowsFrom(R, N, 0) = eps .
+  eq rowsFrom(R, N, K) = p(at(R, N)) ∙ rowsFrom(R, s(N), sd(K, 1)) [owise] .
+
+  op glTrim : Glyph -> Glyph .
+  eq glTrim(gl(W, H, R)) =
+     gl(W, sd(glTrimBot(R, H), glTrimTop(R, 0)),
+        rowsFrom(R, glTrimTop(R, 0), sd(glTrimBot(R, H), glTrimTop(R, 0)))) .
+
+  *** Верхние 8 строк (обрезка 8x16 до 8x8 по верху).
+  op glFitTop : Glyph -> Glyph .
+  eq glFitTop(G) = mkGlyph(glW(G), min(8, glH(G)), glRows(G)) .
+
+  *** Разместить строки глифа в поле 8x8 с отступом Top сверху.
+  op glShiftDown : Glyph Nat -> Glyph .
+  eq glShiftDown(G, 0) = mkGlyph(glW(G), 8, glRows(G)) .
+  eq glShiftDown(G, Top) =
+     mkGlyph(glW(G), 8, zeros(Top) ∙ glRows(G)) .
+
+  op glCenter : Glyph -> Glyph .
+  eq glCenter(G) = glShiftDown(glFitTop(G), sd(8, glH(glFitTop(G))) quo 2) .
+
+  op glTop : Glyph -> Glyph .
+  eq glTop(G) = mkGlyph(glW(G), 8, glRows(G)) .
+
+  *** Жирный: расширение на 1 пиксель вправо (в сторону младших бит).
+  op glBoldRow : Nat -> Nat .
+  eq glBoldRow(N) = N | (N >> 1) .
+
+  op glBoldGo : GBStr Nat Nat -> GBStr .
+  eq glBoldGo(R, N, 0) = eps .
+  eq glBoldGo(R, N, K) = p(glBoldRow(at(R, N))) ∙ glBoldGo(R, s(N), sd(K, 1)) .
+
+  op glBold : Glyph -> Glyph .
+  eq glBold(gl(W, H, R)) = gl(min(8, W + 1), H, glBoldGo(R, 0, H)) .
+
+  *** Применить режим адаптации к одному глифу.
+  op glAdapt : Glyph Nat -> Glyph .
+  eq glAdapt(G, 0) = glFitTop(G) .
+  eq glAdapt(G, 1) = glCenter(glTrim(G)) [owise] .
+  eq glAdapt(G, 2) = glBold(glCenter(glTrim(G))) .
+  eq glAdapt(G, 3) = glBold(glFitTop(G)) .
+  eq glAdapt(G, 4) = glTop(glTrim(G)) .
+
+  op gsAdaptGo : GSet GSet Nat -> GSet .
+  eq gsAdaptGo(gsnil, AccS, Mode) = AccS .
+  eq gsAdaptGo(gscons(Code, G, S), AccS, Mode) =
+     gsAdaptGo(S, gscons(Code, glAdapt(G, Mode), AccS), Mode) .
+
+  op gsAdapt : GSet Nat -> GSet .
+  eq gsAdapt(S, Mode) = gsAdaptGo(S, gsnil, Mode) .
+
+  *** ==================================================================
+  *** 6. Рендер в тайлы Game Boy
+  *** ==================================================================
+  *** 1bpp-тайл: 8 байт, по байту на строку.
+  op tile1FromGlyph : Glyph -> GBStr .
+  eq tile1FromGlyph(G) = rowsFrom(glRows(G), 0, 8) ∙ zeros(sd(8, min(8, glH(G)))) .
+
+  *** 2bpp-тайл GB: 16 байт, для каждой строки lo-байт и hi-байт.
+  *** ink -- номер цвета чернил 1..3, фон всегда 0.
+  op inkLo : Nat Nat -> Nat .
+  eq inkLo(Byte, Ink) = if (Ink rem 2) == 1 then Byte else 0 fi .
+
+  op inkHi : Nat Nat -> Nat .
+  eq inkHi(Byte, Ink) = if Ink >= 2 then Byte else 0 fi .
+
+  op tile2Rows : Glyph Nat Nat GBStr -> GBStr .
+  eq tile2Rows(G, Ink, 8, Acc) = Acc .
+  eq tile2Rows(G, Ink, Y, Acc) =
+     tile2Rows(G, Ink, s(Y),
+        Acc ∙ p(inkLo(glRowByte(G, Y), Ink)) ∙ p(inkHi(glRowByte(G, Y), Ink))) .
+
+  op tile2FromGlyph : Glyph Nat -> GBStr .
+  eq tile2FromGlyph(G, Ink) = tile2Rows(G, Ink, 0, eps) .
+
+  *** Блок 2bpp-тайлов для кодов First .. First+Count-1.
+  op fontTilesGo : GSet Nat Nat Nat GBStr -> GBStr .
+  eq fontTilesGo(S, Code, 0, Ink, Acc) = Acc .
+  eq fontTilesGo(S, Code, Count, Ink, Acc) =
+     fontTilesGo(S, s(Code), sd(Count, 1), Ink,
+        Acc ∙ tile2FromGlyph(gsFind(S, Code), Ink)) .
+
+  op fontTiles : GSet Nat Nat Nat -> GBStr .          *** set first count ink
+  eq fontTiles(S, First, Count, Ink) = fontTilesGo(S, First, Count, Ink, eps) .
+
+  *** Блок 1bpp-тайлов (8 байт на глиф).
+  op fontTiles1Go : GSet Nat Nat GBStr -> GBStr .
+  eq fontTiles1Go(S, Code, 0, Acc) = Acc .
+  eq fontTiles1Go(S, Code, Count, Acc) =
+     fontTiles1Go(S, s(Code), sd(Count, 1),
+        Acc ∙ tile1FromGlyph(gsFind(S, Code))) .
+
+  op fontTiles1 : GSet Nat Nat -> GBStr .             *** set first count
+  eq fontTiles1(S, First, Count) = fontTiles1Go(S, First, Count, eps) .
+
+  *** ==================================================================
+  *** 7. Вставка в ROM
+  *** ==================================================================
+  *** Записать блок тайлов по файловому сдвигу Off в банке Bank.
+  *** Если блок не помещается в банк -- ROM не меняется.
+  op insertFontTiles : GBStr GBStr Nat Nat -> GBStr .
+  eq insertFontTiles(T, R, Bank, Off) =
+     if (Off + gbLen(R) <= bankEnd(Bank)) and (Off >= bankBase(Bank))
+     then replace(T, Off, gbLen(R), R) else T fi .
+
+  *** Записать в свободный хвост банка.
+  op insertFontTilesAuto : GBStr GBStr Nat -> GBStr .
+  eq insertFontTilesAuto(T, R, Bank) =
+     insertFontTiles(T, R, Bank, freeStart(T, Bank)) .
+
+  *** Скрипт правки: данные по сдвигу Off и указатель PtrOff на блок
+  *** слово LE16 собирается через ptrValueFor для пары банк и сдвиг.
+  op fontPatch : GBStr Nat Nat Nat -> PatchScript .
+  eq fontPatch(R, Bank, Off, PtrOff) =
+     patch(Off, R, eps) ; patch(PtrOff, le16(ptrValueFor(Bank, Off)), eps) .
+
+  *** Автоматически: блок в свободный хвост банка, указатель -- туда же.
+  op fontPatchAuto : GBStr GBStr Nat Nat -> PatchScript .
+  eq fontPatchAuto(T, R, Bank, PtrOff) =
+     fontPatch(R, Bank, freeStart(T, Bank), PtrOff) .
+
+  *** ==================================================================
+  *** 8. Карта символов .tbl и ASCII-арт
+  *** ==================================================================
+  *** Строка "HH=X" для печатаемых кодов; непечатаемые пропускаются.
+  op tblLine : Nat -> String .
+  eq tblLine(Code) =
+     if Code >= 32 and Code <= 126 then hex(Code) + "=" + char(Code) else "" fi .
+
+  op fontTblGo : Nat Nat -> String .
+  eq fontTblGo(Code, 0) = "" .
+  eq fontTblGo(Code, Count) =
+     (if tblLine(Code) == "" then "" else tblLine(Code) + char(10) fi)
+     + fontTblGo(s(Code), sd(Count, 1)) .
+
+  op fontTbl : Nat Nat -> String .                    *** first count
+  eq fontTbl(First, Count) = fontTblGo(First, Count) .
+
+  *** ASCII-арт глифа: '#' -- чернила, '.' -- фон.
+  op glArtRow : Glyph Nat Nat -> String .
+  eq glArtRow(G, Y, N) =
+     if N >= glW(G) then ""
+     else (if glPix(G, N, Y) == 1 then "#" else "." fi) + glArtRow(G, Y, s(N)) fi .
+
+  op glArtGo : Glyph Nat -> String .
+  eq glArtGo(G, Y) =
+     if Y >= glH(G) then "" else glArtRow(G, Y, 0) + char(10) + glArtGo(G, s(Y)) fi .
+
+  op glyphArt : Glyph -> String .
+  eq glyphArt(G) = glArtGo(G, 0) .
+
+  op gsArt : GSet Nat -> String .
+  eq gsArt(S, Code) = glyphArt(gsFind(S, Code)) .
+
+endfm

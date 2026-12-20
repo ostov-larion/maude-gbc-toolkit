@@ -1,0 +1,163 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-romtext.maude
+***
+***  Текст внутри ROM: указатели на строки, поиск свободного места
+***  и свободный хвост банка, вставка/замена строк по скрипту.
+***
+***  Типовые соглашения переводов GBC-ромхаков:
+***    * строки лежат в переключаемых банках (0x4000-0x7FFF);
+***    * указатель на строку: 2 байта little-endian, адрес в банке
+***      0x4000-0x7FFF, плюс номер банка (известный по коду игры);
+***    * терминатор строки: один байт (например 0x00 или 0x50).
+***      ОГРАНИЧЕНИЕ: это допущение не универсально. Встречаются
+***      многобайтовые терминаторы, конец строки по бюджету длины,
+***      управляющие коды с операндом и MTE. Подробнее -- README,
+***      раздел 5г, Известное ограничение.
+***
+***  Скрипт вставки (PatchScript):
+***    patch(off, bytes, expect): заменить байты по файловому сдвигу off
+***      на bytes; expect (GBStr), если не eps, то байты по off должны
+***      с ним совпасть (защита от неверного ромхака/версии).
+***    Скрипт: список операций слева направо.
+***
+******************************************************************************
+
+load gbc-banked.maude .
+load gbc-text.maude .
+
+fmod GBC-ROMTEXT is
+  protecting GBC-BANKED .
+  protecting GBC-TEXT .
+
+  vars ROM : GBStr .
+  vars N N1 N2 K M : Nat .
+  vars S R B : GBStr .
+  var  T : Table .
+  var  L : List{Nat} .
+  vars P Q : PatchScript .
+
+  *** ------------------------------------------------------------------
+  *** Указатели на строки
+  *** ------------------------------------------------------------------
+  op wordLE16 : GBStr Nat -> Nat .                   *** 16-битное LE по сдвигу
+  eq wordLE16(ROM, N) = at(ROM, N) + 256 * at(ROM, N + 1) .
+
+  op setWordLE16 : GBStr Nat Nat -> GBStr .
+  eq setWordLE16(ROM, N, N1) =
+     replace(ROM, N, 2, p(N1 rem 256) ∙ p((N1 quo 256) rem 256)) .
+
+  *** Файловый сдвиг, на который указывает указатель (ROM, ptrOffset) при
+  *** данном номере банка K:  bankBase(K) + (ptr - 0x4000).
+  op bankBase : Nat -> Nat .
+  eq bankBase(N) = N * 16384 .
+
+  op derefPtr : GBStr Nat Nat -> Nat .               *** файловый сдвиг строки по указателю
+  eq derefPtr(ROM, N, N1) = bankBase(N1) + sd(wordLE16(ROM, N), 16384) .
+
+  *** Прочитать строку с терминатором, на которую указывает указатель.
+  op readPtrString : GBStr Nat Nat Table List{Nat} -> String .
+  eq readPtrString(ROM, N, N1, T, L) =
+     decodeUntil(slice(ROM, derefPtr(ROM, N, N1), 255), T, L) .
+
+  *** ------------------------------------------------------------------
+  *** Свободное место
+  *** ------------------------------------------------------------------
+  *** "Свободный хвост банка": идём по банку слева направо и запоминаем
+  *** позицию последнего ненулевого байта; всё правее него -- свободно.
+  *** Реализовано линейным проходом по срезу банка (без случайного доступа).
+  op lnz : GBStr Nat Nat -> Nat .                    *** bytes pos best
+  eq lnz(eps, N, M) = M .
+  eq lnz(p(0) ∙ R, N, M) = lnz(R, s(N), M) .
+  eq lnz(p(K) ∙ R, N, M) = lnz(R, s(N), s(N)) [owise] .
+
+  *** Занятая часть банка: всё до последнего ненулевого байта включительно
+  *** плюс один защитный байт (нулевой терминатор строки неотличим от
+  *** выравнивающих нулей, поэтому его нельзя затирать).
+  op bankUsed : GBStr Nat -> Nat .                   *** занято байт в начале банка
+  eq bankUsed(ROM, N) = s(lnz(bank(ROM, N), 0, 0)) .
+
+  op bankEnd : Nat -> Nat .                           *** file offset конца банка
+  eq bankEnd(N) = (N + 1) * 16384 .
+
+  op freeStart : GBStr Nat -> Nat .                   *** file offset свободного хвоста
+  eq freeStart(ROM, N) = bankBase(N) + bankUsed(ROM, N) .
+
+  op freeSpace : GBStr Nat -> Nat .
+  eq freeSpace(ROM, N) = sd(BANK-SIZE, bankUsed(ROM, N)) .
+
+  *** Найти банк (начиная с First), в котором свободного хвоста >= Need байт.
+  *** Возвращает код+1 (0 = не найдено).
+  op findFreeBankFrom : GBStr Nat Nat Nat -> Nat .    *** ROM bank need lastBank
+  eq findFreeBankFrom(ROM, N, N1, N2) =
+     if N > N2 then 0
+     else if N >= romBanks(ROM) then 0
+     else if freeSpace(ROM, N) >= N1 then s(N)
+     else findFreeBankFrom(ROM, N + 1, N1, N2) fi fi fi .
+
+  op findFreeBank : GBStr Nat -> Int .                *** номер банка или -1
+  eq findFreeBank(ROM, N) =
+     if findFreeBankFrom(ROM, 1, N, sd(romBanks(ROM), 1)) == 0 then -1
+     else sd(findFreeBankFrom(ROM, 1, N, sd(romBanks(ROM), 1)), 1) fi .
+
+  *** ------------------------------------------------------------------
+  *** Скрипт вставки
+  *** ------------------------------------------------------------------
+  sort Patch PatchScript .
+  subsort Patch < PatchScript .
+
+  op patch : Nat GBStr GBStr -> Patch [ctor] .        *** (off, bytes, expect)
+  op pnil : -> PatchScript [ctor] .
+  op _;_ : PatchScript PatchScript -> PatchScript
+       [ctor assoc id: pnil prec 45] .
+
+  *** Применить одну операцию (expect = eps -- без проверки).
+  *** При несовпадении expect операция игнорируется (ROM не меняется).
+  op applyPatch : GBStr Patch -> GBStr .
+  eq applyPatch(ROM, patch(N, B, eps)) = replace(ROM, N, gbLen(B), B) .
+  eq applyPatch(ROM, patch(N, B, R)) =
+     if slice(ROM, N, gbLen(R)) == R then replace(ROM, N, gbLen(B), B)
+     else ROM fi .
+
+  op applyScript : GBStr PatchScript -> GBStr .
+  eq applyScript(ROM, pnil) = ROM .
+  eq applyScript(ROM, P ; Q) = applyScript(applyPatch(ROM, P), Q) .
+
+  *** Проверка скрипта без применения: все expect совпадают?
+  op scriptFits : GBStr PatchScript -> Bool .
+  eq scriptFits(ROM, pnil) = true .
+  eq scriptFits(ROM, patch(N, B, eps) ; Q) = scriptFits(ROM, Q) .
+  eq scriptFits(ROM, patch(N, B, R) ; Q) =
+     (slice(ROM, N, gbLen(R)) == R) and scriptFits(ROM, Q) .
+
+  *** Применить только те операции, у которых совпал expect; вернуть
+  *** сколько операций применилось в скрипте.
+  op scriptStats : GBStr PatchScript -> Nat .
+  eq scriptStats(ROM, pnil) = 0 .
+  eq scriptStats(ROM, patch(N, B, eps) ; Q) = 1 + scriptStats(ROM, Q) .
+  eq scriptStats(ROM, patch(N, B, R) ; Q) =
+     (if slice(ROM, N, gbLen(R)) == R then 1 else 0 fi) + scriptStats(ROM, Q) .
+
+  *** ------------------------------------------------------------------
+  *** Вставка строки в свободное место банка + обновление указателя
+  *** ------------------------------------------------------------------
+  *** insertString(ROM, ptrOffset, bank, freeOffset, encoded, terminator)
+  ***   записывает encoded∙terminator по файловому сдвигу freeOffset и
+  ***   перенаправляет указатель ptrOffset на адрес 0x4000 + (freeOffset
+  ***   внутри банка).
+  *** Удобная обёртка: сама находит свободный хвост в банке.
+  op ptrValueFor : Nat Nat -> Nat .                   *** (bank, fileOffset)
+  eq ptrValueFor(N, N1) = 16384 + sd(N1, bankBase(N)) .
+
+  op insertString : GBStr Nat Nat Nat GBStr GBStr -> GBStr .
+  *** ROM ptrOff bank freeOff encoded term
+  eq insertString(ROM, N, N1, N2, B, R) =
+     setWordLE16(replace(ROM, N2, gbLen(B) + gbLen(R), B ∙ R),
+                 N, ptrValueFor(N1, N2)) .
+
+  op insertStringAuto : GBStr Nat Nat GBStr GBStr -> GBStr .
+  *** ROM ptrOff bank encoded term
+  eq insertStringAuto(ROM, N, N1, B, R) =
+     insertString(ROM, N, N1, freeStart(ROM, N1), B, R) .
+
+endfm

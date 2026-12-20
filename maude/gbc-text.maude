@@ -1,0 +1,212 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-text.maude
+***
+***  Таблицы символов для переводов (ромхакинг текста):
+***    * Table  -- конечное отображение "байтовый код -> строка символов";
+***    * разбор классического формата .tbl (Thingy):  "HH=текст";
+***    * декодирование байтов ROM в строку (с учётом терминаторов);
+***    * кодирование строки в байты (жадное сопоставление по таблице);
+***    * встроенные таблицы: ASCII.
+***
+***  ОГРАНИЧЕНИЕ: декодирование по одному байту (терминатор -- один
+***  байт из списка, запись таблицы -- один байт). Многобайтовые
+***  терминаторы, управляющие коды с операндами и MTE не поддержаны.
+***  Подробнее -- README, раздел 5г, Известное ограничение.
+***
+***  Формат .tbl: одна запись на строку, "HH=символы".
+***    HH  -- ровно две hex-цифры (код байта);
+***    после '=' -- текст до конца строки (может быть пустым);
+***    escape-последовательности в тексте: \n, \r, \t, \\, \xHH;
+***    пустые строки и строки, начинающиеся с ';' или '#', игнорируются.
+***
+******************************************************************************
+
+load gbc-core.maude .
+
+fmod GBC-TEXT is
+  protecting GBC-CORE .
+  protecting LIST{Nat} .
+
+  *** ------------------------------------------------------------------
+  *** Таблица символов
+  *** ------------------------------------------------------------------
+  sort TableEntry Table .
+  subsort TableEntry < Table .
+
+  op tent : Nat String -> TableEntry [ctor] .         *** (код, символы)
+  op tnil : -> Table [ctor] .
+  op _⁏_ : Table Table -> Table [ctor assoc comm id: tnil prec 43] .
+
+  vars N M K L : Nat .
+  vars X Y P Q R : String .
+  var  T T' : Table .
+  vars B S : GBStr .
+  var  C : Char .
+
+  op emptyTable : -> Table .
+  eq emptyTable = tnil .
+
+  *** ------------------------------------------------------------------
+  *** Поиск по таблице
+  *** ------------------------------------------------------------------
+  op tFind : Table Nat -> String .                   *** символы кода N ("" если нет)
+  eq tFind(tnil, N) = "" .
+  eq tFind(tent(N, X) ⁏ T, N) = X .
+  eq tFind(tent(M, X) ⁏ T, N) = tFind(T, N) [owise] .
+
+  op tHas : Table Nat -> Bool .
+  eq tHas(T, N) = (tFind(T, N) == "") and (hasEntry(T, N)) .
+
+  op hasEntry : Table Nat -> Bool .
+  eq hasEntry(tnil, N) = false .
+  eq hasEntry(tent(N, X) ⁏ T, N) = true .
+  eq hasEntry(tent(M, X) ⁏ T, N) = hasEntry(T, N) [owise] .
+
+  *** Размер таблицы (число записей).
+  op tSize : Table -> Nat .
+  eq tSize(tnil) = 0 .
+  eq tSize(tent(N, X) ⁏ T) = 1 + tSize(T) .
+
+  *** ------------------------------------------------------------------
+  *** Декодирование: байты -> строка
+  *** ------------------------------------------------------------------
+  *** Строгое декодирование: неизвестный байт -> "<HH>".
+  op decode : GBStr Table -> String .
+  eq decode(eps, T) = "" .
+  eq decode(p(N) ∙ S, T) =
+     if hasEntry(T, N) then tFind(T, N) + decode(S, T)
+     else "<" + hex(N) + ">" + decode(S, T)
+     fi .
+
+  *** "Сырое" декодирование: неизвестный байт -> символ с тем же кодом.
+  op decodeRaw : GBStr Table -> String .
+  eq decodeRaw(eps, T) = "" .
+  eq decodeRaw(p(N) ∙ S, T) =
+     if hasEntry(T, N) then tFind(T, N) + decodeRaw(S, T)
+     else char(N) + decodeRaw(S, T)
+     fi .
+
+  *** Декодирование до терминатора: чтение останавливается на первом байте
+  *** из списка терминаторов Terms (List{Nat}).
+  op decodeUntil : GBStr Table List{Nat} -> String .
+  eq decodeUntil(eps, T, L) = "" .
+  eq decodeUntil(p(N) ∙ S, T, L) =
+     if occurs(N, L) then ""
+     else if hasEntry(T, N) then tFind(T, N) + decodeUntil(S, T, L)
+          else "<" + hex(N) + ">" + decodeUntil(S, T, L)
+          fi
+     fi .
+
+  *** Декодирование ровно cnt байт (независимо от терминаторов).
+  op decodeN : GBStr Nat Table -> String .
+  eq decodeN(eps, N, T) = "" .
+  eq decodeN(S, 0, T) = "" .
+  eq decodeN(p(N) ∙ S, s(M), T) =
+     (if hasEntry(T, N) then tFind(T, N) else "<" + hex(N) + ">" fi)
+     + decodeN(S, M, T) .
+
+  *** ------------------------------------------------------------------
+  *** Кодирование: строка -> байты
+  *** ------------------------------------------------------------------
+  *** Жадное сопоставление: на каждой позиции выбирается самая длинная
+  *** запись таблицы, символы которой совпадают с началом остатка строки.
+  op isPrefix : String String -> Bool .               *** является ли P префиксом X
+  eq isPrefix("", X) = true .
+  eq isPrefix(P, "") = false .
+  eq isPrefix(P, X) =
+     (substr(P, 0, 1) == substr(X, 0, 1)) and
+     isPrefix(substr(P, 1, length(P)), substr(X, 1, length(X))) .
+
+  op maxNat : Nat Nat -> Nat .
+  eq maxNat(N, M) = if N >= M then N else M fi .
+
+  *** Длина самого длинного совпадения с началом X.
+  op bestLen : String Table -> Nat .
+  eq bestLen(X, tnil) = 0 .
+  eq bestLen(X, tent(N, Y) ⁏ T) =
+     if isPrefix(Y, X) then maxNat(length(Y), bestLen(X, T))
+     else bestLen(X, T)
+     fi .
+
+  *** Код записи, дающей ровно len символов совпадения (первая найденная);
+  *** возвращается код+1 (0 = не найдено).
+  op codeForLen : String Table Nat -> Nat .
+  eq codeForLen(X, tnil, L) = 0 .
+  eq codeForLen(X, tent(N, Y) ⁏ T, L) =
+     if (isPrefix(Y, X) and length(Y) == L) then s(N)
+     else codeForLen(X, T, L)
+     fi .
+
+  op emitCode : Nat Table String -> GBStr .
+  eq emitCode(N, T, X) = p(N) ∙ encode(X, T) .
+
+  op encode : String Table -> GBStr .
+  eq encode("", T) = eps .
+  eq encode(X, T) =
+     if bestLen(X, T) == 0 then p(63) ∙ encode(substr(X, 1, length(X)), T)   *** '?'
+     else emitCode(sd(codeForLen(X, T, bestLen(X, T)), 1), T,
+                   substr(X, bestLen(X, T), sd(length(X), bestLen(X, T))))
+     fi .
+
+  *** ------------------------------------------------------------------
+  *** Встроенные таблицы
+  *** ------------------------------------------------------------------
+  *** ASCII: 0x20..0x7E -> тот же символ.
+  op asciiTable : -> Table .
+  eq asciiTable = asciiRange(32) .
+  op asciiRange : Nat -> Table .
+  eq asciiRange(N) =
+     if N > 126 then tnil
+     else tent(N, char(N)) ⁏ asciiRange(N + 1)
+     fi .
+
+  *** Преобразование .tbl-текста в таблицу.
+  *** Разбиение по строкам, затем разбор каждой строки.
+  op unescape : String -> String .
+  eq unescape("") = "" .
+  eq unescape(X) =
+     if substr(X, 0, 2) == "\\n" then char(10) + unescape(substr(X, 2, length(X)))
+     else if substr(X, 0, 2) == "\\r" then char(13) + unescape(substr(X, 2, length(X)))
+     else if substr(X, 0, 2) == "\\t" then char(9) + unescape(substr(X, 2, length(X)))
+     else if substr(X, 0, 2) == "\\\\" then "\\" + unescape(substr(X, 2, length(X)))
+     else if substr(X, 0, 2) == "\\x" then
+             char(hexVal(substr(X, 2, 1)) * 16 + hexVal(substr(X, 3, 1)))
+             + unescape(substr(X, 4, length(X)))
+     else substr(X, 0, 1) + unescape(substr(X, 1, length(X)))
+     fi fi fi fi fi .
+
+  op parseTblLine : String -> Table .
+  eq parseTblLine(X) =
+     if length(X) == 0 then tnil
+     else if substr(X, 0, 1) == ";" or substr(X, 0, 1) == "#" then tnil
+     else if length(X) < 4 then tnil
+     else if substr(X, 2, 1) == "=" then
+             tent(hexVal(substr(X, 0, 1)) * 16 + hexVal(substr(X, 1, 1)),
+                  unescape(substr(X, 3, sd(length(X), 3))))
+          else tnil
+     fi fi fi fi .
+
+  op lineOf : String -> String .                      *** текст до перевода строки
+  eq lineOf(X) =
+     if length(X) == 0 then ""
+     else if substr(X, 0, 1) == char(10) then ""
+     else substr(X, 0, 1) + lineOf(substr(X, 1, length(X)))
+     fi fi .
+
+  op restOf : String -> String .                      *** текст после перевода строки
+  eq restOf(X) =
+     if length(X) == 0 then ""
+     else if substr(X, 0, 1) == char(10) then substr(X, 1, length(X))
+     else restOf(substr(X, 1, length(X)))
+     fi fi .
+
+
+  op parseTbl : String -> Table .
+  eq parseTbl(X) =
+     if length(X) == 0 then tnil
+     else if substr(X, 0, 1) == char(10) then parseTbl(substr(X, 1, length(X)))
+     else parseTblLine(lineOf(X)) ⁏ parseTbl(restOf(X))
+     fi fi .
+
+endfm

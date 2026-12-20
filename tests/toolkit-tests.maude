@@ -1,0 +1,557 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  tests/toolkit-tests.maude
+***
+***  Проверки тулкита. Каждый тест -- это reduce-выражение, которое обязано
+***  дать "result Bool: true". Раннер tests/run-tests.sh прогоняет файл и
+***  проверяет, что нет ни одного "false" и ни одного Warning.
+***
+***  Запуск (из каталога tests):
+***      maude toolkit-tests.maude
+***
+******************************************************************************
+
+load ../maude/gbc-patch.maude .
+load ../maude/gbc-gfx.maude .
+load ../maude/gbc-music.maude .
+load ../maude/gbc-font.maude .
+
+*** ---------------------------------------------------------------------------
+*** Фикстуры: все тестовые данные в одном модуле
+*** ---------------------------------------------------------------------------
+fmod GBC-FIXTURES is
+  protecting GBC-PATCH .
+  protecting GBC-GFX .
+  protecting GBC-MUSIC .
+  protecting GBC-FONT .
+
+  *** 32 КБ нулей; заголовок "пустой" (контрольные суммы не сходятся).
+  op rawRom : -> GBStr .
+  eq rawRom = zeros(32768) .
+
+  *** ROM с осмысленным заголовком и посчитанными контрольными суммами.
+  op goodRom : -> GBStr .
+  eq goodRom =
+     fixChecksums(
+        replace(
+          replace(
+            replace(zeros(32768), 308, 15, gb("TESTGAME") ∙ zeros(7)),
+          324, 2, gb("00")),
+        327, 1, p(27))) .                  *** MBC5+RAM+BATTERY
+
+  *** Три банка по 16 КБ: банк 0 -- нули, банк 1 -- 0x11, банк 2 -- 0x22.
+  op bankedRom : -> GBStr .
+  eq bankedRom = gbRepeat(0, 16384) ∙ gbRepeat(17, 16384) ∙ gbRepeat(34, 16384) .
+
+  *** Демонстрационная таблица символов (.tbl).
+  op demoTable : -> Table .
+  eq demoTable =
+     parseTbl("; demo\n00=<END>\n4f=<NL>\n41=A\n42=B\n61=a\n62=b\n80=\\x41\n") .
+
+  *** ROM с указателем в сдвиге 16 (адрес 0x4100, банк 1) на строку "HI\0".
+  op textRom : -> GBStr .
+  eq textRom =
+     replace(replace(zeros(32768), 16, 2, p(0) ∙ p(65)), 16640, 3, parseHex("48 49 00")) .
+
+  *** Тот же ROM после вставки строки "HELLO" в свободный хвост банка 1.
+  op insRom : -> GBStr .
+  eq insRom = insertStringAuto(textRom, 16, 1, encode("HELLO", asciiTable), p(0)) .
+
+  *** Годный скрипт: все expect совпадают; указатель переводится на новую
+  *** строку "XYZ" по сдвигу 16700 (адрес в банке 1: 0x413C = 16700 - 16384 + 0x4000).
+  op scriptGood : -> PatchScript .
+  eq scriptGood = patch(16700, parseHex("58 59 5a 00"), eps) ;
+                  patch(16, parseHex("3c 41"), parseHex("00 41")) .
+
+  *** Скрипт с двумя несовпадающими expect и одной операцией без проверки.
+  op scriptMixed : -> PatchScript .
+  eq scriptMixed = patch(16, parseHex("00 42"), parseHex("00 41")) ;
+                   patch(100, parseHex("de ad"), parseHex("ff ff")) ;
+                   patch(102, parseHex("be ef"), eps) .
+
+  *** Два маленьких ROM (256 байт) для diff/IPS.
+  op romA : -> GBStr .
+  eq romA = zeros(256) .
+
+  op romB : -> GBStr .
+  eq romB = replace(replace(zeros(256), 8, 3, parseHex("aa bb cc")),
+                    100, 2, parseHex("12 34")) .
+
+  *** IPS с RLE-записью: offset=0x001000, size=0, len=4, value=0xEE.
+  op ipsRle : -> GBStr .
+  eq ipsRle = gb("PATCH") ∙ parseHex("00 10 00 00 00 00 04 ee") ∙ gb("EOF") .
+
+  *** BPS1-заголовок: VLN(256)=00 81, VLN(512)=00 83.
+  op bpsDemo : -> GBStr .
+  eq bpsDemo = gb("BPS1") ∙ parseHex("00 81 00 83 00") .
+
+  *** Эталонные фикстуры, сгенерированные Flips (проверка совместимости).
+  *** 96 байт: правка байт 4..7, участка 44..51 (был нулевым) и RLE-хвост 80..95.
+  op flipsSrc : -> GBStr .
+  eq flipsSrc = parseHex("67 61 33 99 2d 3a 3f 22 c2 16 40 ba 62 87 af b3 89 16 f0 9f 7d 33 6b b8 9c 96 37 ca e6 c9 5f d2 63 dc ae 36 26 76 a9 2d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 6c 34 5c fd ee 88 14 76 84 e6 32 9b 76 fa 0d 5b 21 37 f3 eb b7 29 bf ca 71 98 ec fb 2d f1 80 a9 2d 09 1c 05 2b 79 af") .
+
+  op flipsDst : -> GBStr .
+  eq flipsDst = parseHex("67 61 33 99 de ad be ef c2 16 40 ba 62 87 af b3 89 16 f0 9f 7d 33 6b b8 9c 96 37 ca e6 c9 5f d2 63 dc ae 36 26 76 a9 2d 00 00 00 00 50 41 54 43 48 45 44 21 00 00 00 00 01 6c 34 5c fd ee 88 14 76 84 e6 32 9b 76 fa 0d 5b 21 37 f3 eb b7 29 bf ca ca ca ca ca ca ca ca ca ca ca ca ca ca ca ca") .
+
+  op flipsBps : -> GBStr .
+  eq flipsBps = parseHex("42 50 53 31 e0 e0 80 8c 8d de ad be ef 0c 80 9d 50 41 54 43 48 45 44 21 f0 bb 20 80 7f 72 75 58 83 aa ce a5 49 4f ac 77") .
+
+  op flipsIps : -> GBStr .
+  eq flipsIps = parseHex("50 41 54 43 48 00 00 04 00 04 de ad be ef 00 00 2c 00 08 50 41 54 43 48 45 44 21 00 00 51 00 00 00 0f ca 45 4f 46") .
+
+  *** Графика: 2bpp-тайл с диагональю и 4bpp-тайл (старший план -- бит 7).
+  op gfxT2 : -> GBStr .
+  eq gfxT2 = parseHex("80 00 40 00 20 00 10 00 08 00 04 00 02 00 01 00") .
+
+  op gfxT4 : -> GBStr .
+  eq gfxT4 = parseHex("80 00 40 00 20 00 10 00 08 00 04 00 02 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80") .
+
+  *** Музыка: APU-поток (смещения регистров): NR13=40, NR14=86 (триггер,
+  *** старшие биты частоты 6), пауза 60 тиков, конец.
+  op apuStream : -> GBStr .
+  eq apuStream = parseHex("01 13 40 01 14 86 02 3c 00 00 00") .
+
+  *** Шрифты: миниатюрный BDF (три глифа: '!', 'A', 'B'), режим адаптации 1.
+  op miniBdf : -> String .
+  eq miniBdf = "STARTFONT 2.1\nFONT -gbc-toolkit-test-medium-r-normal--8-80-72-72-C-50-ISO10646-1\nSIZE 8 72 72\nFONTBOUNDINGBOX 8 8 0 0\nCHARS 3\nSTARTCHAR LATIN CAPITAL LETTER A\nENCODING 65\nSWIDTH 500 0\nDWIDTH 8 0\nBBX 8 8 0 0\nBITMAP\n00\n18\n24\n42\n42\n7E\n42\n42\nENDCHAR\nSTARTCHAR LATIN CAPITAL LETTER B\nENCODING 66\nSWIDTH 500 0\nDWIDTH 8 0\nBBX 8 8 0 0\nBITMAP\n00\n7C\n42\n42\n7C\n42\n42\n7C\nENDCHAR\nSTARTCHAR EXCLAMATION MARK\nENCODING 33\nSWIDTH 500 0\nDWIDTH 8 0\nBBX 8 8 0 0\nBITMAP\n00\n18\n18\n18\n18\n18\n00\n18\nENDCHAR\nENDFONT\n" .
+
+  op miniSet : -> GSet .
+  eq miniSet = bdfParse(miniBdf) .
+
+  *** ROM с блоком шрифта: 2bpp-тайлы кодов 'A','B' в банке 1 со сдвига
+  *** 16384 + 256; указатель на блок -- по сдвигу 32 файла (банк 0).
+  op fontRom : -> GBStr .
+  eq fontRom = insertFontTiles(bankedRom, fontTiles(miniSet, 65, 2, 1), 1, 16640) .
+
+  *** Сквозной сценарий: правка заголовка + вставка строки + суммы.
+  op finalRom : -> GBStr .
+  eq finalRom =
+     fixChecksums(
+       insertStringAuto(
+         setTitle(goodRom, "PATCHED"),
+         16, 1, encode("HELLO WORLD", asciiTable), p(0))) .
+endfm
+
+*** ---------------------------------------------------------------------------
+*** Ядро: GBStr, hex, срезы
+*** ---------------------------------------------------------------------------
+reduce gbLen(gb("GBC")) == 3 .
+reduce dump(gb("GBC")) == "47 42 43" .
+reduce str(gb("GBC")) == "GBC" .
+reduce dump(parseHex("47 42 43")) == dump(gb("GBC")) .
+reduce dump(parseHex("474243")) == dump(gb("GBC")) .
+reduce dump(parseHex("47:42:43")) == dump(gb("GBC")) .
+reduce dump(parseHex("4G 2B")) == "42" .                 *** битые hex-цифры пропускаются
+reduce slice(parseHex("00 11 22 33 44"), 1, 3) == parseHex("11 22 33") .
+reduce take(parseHex("00 11 22"), 2) == parseHex("00 11") .
+reduce drop(parseHex("00 11 22"), 1) == parseHex("11 22") .
+reduce replace(parseHex("00 11 22 33"), 1, 2, parseHex("aa bb cc"))
+    == parseHex("00 aa bb cc 33") .
+reduce dump(gbRepeat(170, 3)) == "aa aa aa" .
+reduce zeros(3) == parseHex("00 00 00") .
+reduce hex(10) == "0a" .
+reduce hex(255) == "ff" .
+reduce hex4(4660) == "1234" .
+reduce hex8(305419896) == "12345678" .
+reduce sumBytes(parseHex("01 02 03")) == 6 .
+reduce at(parseHex("10 20"), 5) == 0 .
+reduce gbFind(parseHex("00 11 22 33"), parseHex("22 33")) == 2 .
+reduce gbFind(parseHex("00 11"), parseHex("ff")) == -1 .
+reduce startsWith(parseHex("00 11 22"), parseHex("00 11")) == true .
+reduce startsWith(parseHex("00 11 22"), parseHex("00 22")) == false .
+
+*** ---------------------------------------------------------------------------
+*** Заголовок: поля, MBC, контрольные суммы
+*** ---------------------------------------------------------------------------
+reduce gbTitle(goodRom) == "TESTGAME" .
+reduce gbCgbFlag(goodRom) == 0 .
+reduce platform(goodRom) == "DMG" .
+reduce platform(setCgbFlag(goodRom, 128)) == "CGB-compatible" .
+reduce platform(setCgbFlag(goodRom, 192)) == "CGB-only" .
+reduce gbCartType(goodRom) == 27 .
+reduce mbcName(gbCartType(goodRom)) == "MBC5+RAM+BATTERY" .
+reduce mbcName(0) == "ROM ONLY" .
+reduce mbcName(1) == "MBC1" .
+reduce mbcName(19) == "MBC3+RAM+BATTERY" .
+reduce mbcName(99) == "UNKNOWN(63)" .
+reduce gbLicNew(goodRom) == "00" .
+reduce romSizeKb(0) == 32 .
+reduce romSizeKb(5) == 1024 .
+reduce romSizeBytes(1) == 65536 .
+reduce ramSizeBytes(0) == 0 .
+reduce ramSizeBytes(2) == 8192 .
+reduce ramSizeBytes(4) == 131072 .
+reduce hdrChecksumOk(goodRom) == true .
+reduce globalChecksumOk(goodRom) == true .
+reduce hdrChecksumOk(rawRom) == false .
+reduce hdrChecksumOk(fixHeaderChecksum(rawRom)) == true .
+reduce globalChecksumOk(fixGlobalChecksum(rawRom)) == true .
+reduce hdrChecksumOk(fixChecksums(rawRom)) == true .
+reduce globalChecksumOk(fixChecksums(rawRom)) == true .
+reduce hdrChecksumCalc(goodRom) == gbHeaderChecksum(goodRom) .
+reduce globalChecksumCalc(goodRom) == gbGlobalChecksum(goodRom) .
+reduce gbTitle(setTitle(goodRom, "NEW")) == "NEW" .
+reduce gbCgbFlag(setCgbFlag(goodRom, 128)) == 128 .
+reduce gbCartType(setCartType(goodRom, 1)) == 1 .
+reduce gbTitle(setCgbFlag(goodRom, 128)) == "TESTGAME" .     *** флаг не портит title
+reduce headerInfo(goodRom) ==
+   "title=[TESTGAME] platform=DMG cart=MBC5+RAM+BATTERY rom=32KB ram=0B"
+   + " ver=0 hdrCk=OK:12 calc=12 globCk=OK:e7 calc=02e7" .
+
+*** ---------------------------------------------------------------------------
+*** Банки и адресное пространство
+*** ---------------------------------------------------------------------------
+reduce romBanks(bankedRom) == 3 .
+reduce gbLen(bank(bankedRom, 1)) == 16384 .
+reduce at(bank(bankedRom, 1), 5) == 17 .
+reduce at(bank(bankedRom, 2), 16383) == 34 .
+reduce bank(bankedRom, 3) == eps .
+reduce fileOffset(2, 5) == 32773 .
+reduce bankOfOffset(32773) == 2 .
+reduce byteAt(bankedRom, 32773) == 34 .
+reduce romAt(bankedRom, 0, 0) == 0 .
+reduce romAt(bankedRom, 16384, 1) == 17 .
+reduce romAt(bankedRom, 16384, 2) == 34 .
+reduce romAt(bankedRom, 40000, 2) == 0 .
+reduce romWordAt(bankedRom, 16384, 1) == 4369 .
+reduce wordLE(parseHex("34 12"), 0) == 4660 .
+reduce wordBE(parseHex("34 12"), 0) == 13330 .
+reduce dwordLE(parseHex("78 56 34 12"), 0) == 305419896 .
+reduce region(0) == "ROM0" .
+reduce region(16400) == "ROMX" .
+reduce region(33000) == "VRAM" .
+reduce region(50000) == "WRAM0" .
+reduce region(65535) == "IE" .
+reduce mbcRomBank(mbcSetRomBank(initMBC, 0)) == 1 .
+reduce mbcRomBank(mbcSetRomBank(initMBC, 7)) == 7 .
+reduce mbcRamBank(mbcSetRamBank(initMBC, 3)) == 3 .
+reduce romAtMB(bankedRom, 16384, mbcSetRomBank(initMBC, 2)) == 34 .
+
+*** ---------------------------------------------------------------------------
+*** Таблицы символов и текст
+*** ---------------------------------------------------------------------------
+reduce tSize(demoTable) == 7 .
+reduce tFind(demoTable, 65) == "A" .
+reduce tFind(demoTable, 80) == "" .
+reduce hasEntry(demoTable, 66) == true .
+reduce hasEntry(demoTable, 67) == false .
+reduce decode(parseHex("41 42 43 00"), demoTable) == "AB<43><END>" .
+reduce decodeRaw(parseHex("41 43"), demoTable) == "AC" .
+reduce decodeUntil(parseHex("41 42 00 41"), demoTable, (0)) == "AB" .
+reduce decodeN(parseHex("41 42 00 41"), 3, demoTable) == "AB<END>" .
+reduce decode(gb("Hi"), asciiTable) == "Hi" .
+reduce dump(encode("Hi", asciiTable)) == "48 69" .
+reduce tSize(asciiTable) == 95 .
+reduce encode("ab", demoTable) == parseHex("61 62") .
+reduce encode("aB", demoTable) == parseHex("61 42") .
+reduce encode("z", demoTable) == parseHex("3f") .
+reduce decode(encode("ABba", demoTable), demoTable) == "ABba" .
+reduce unescape("a\\nb") == "a" + char(10) + "b" .
+reduce unescape("\\x41\\x42") == "AB" .
+reduce tFind(demoTable, 128) == "A" .
+reduce tFind(demoTable, 79) == "<NL>" .
+
+*** ---------------------------------------------------------------------------
+*** Текст в ROM: указатели, свободное место, скрипты
+*** ---------------------------------------------------------------------------
+reduce derefPtr(textRom, 16, 1) == 16640 .
+reduce hex4(wordLE16(textRom, 16)) == "4100" .
+reduce readPtrString(textRom, 16, 1, asciiTable, (0)) == "HI" .
+reduce bankUsed(textRom, 1) == 259 .
+reduce freeStart(textRom, 1) == 16643 .
+reduce freeSpace(textRom, 1) == sd(16384, 259) .
+reduce freeSpace(textRom, 2) == 16383 .
+reduce findFreeBank(textRom, 100) == 1 .
+reduce findFreeBank(textRom, 16384) == -1 .
+
+reduce readPtrString(insRom, 16, 1, asciiTable, (0)) == "HELLO" .
+reduce hex4(wordLE16(insRom, 16)) == hex4(ptrValueFor(1, 16643)) .
+reduce freeSpace(insRom, 1) == sd(16384, 265) .
+reduce slice(insRom, 16640, 3) == parseHex("48 49 00") .     *** старая строка цела
+
+reduce scriptFits(textRom, scriptGood) == true .
+reduce scriptStats(textRom, scriptGood) == 2 .
+reduce readPtrString(applyScript(textRom, scriptGood), 16, 1, asciiTable, (0)) == "XYZ" .
+reduce hex4(wordLE16(applyScript(textRom, scriptGood), 16)) == "413c" .
+reduce freeSpace(applyScript(textRom, scriptGood), 1) == 16064 .
+reduce applyScript(textRom, pnil) == textRom .
+
+reduce scriptFits(textRom, scriptMixed) == false .
+reduce scriptStats(textRom, scriptMixed) == 2 .
+reduce slice(applyScript(textRom, scriptMixed), 16, 2) == parseHex("00 42") .
+reduce slice(applyScript(textRom, scriptMixed), 100, 2) == parseHex("00 00") .
+reduce slice(applyScript(textRom, scriptMixed), 102, 2) == parseHex("be ef") .
+
+*** ---------------------------------------------------------------------------
+*** Патчи: diff, IPS, BPS
+*** ---------------------------------------------------------------------------
+reduce scriptFits(romA, diffRom(romA, romB)) == true .
+reduce ipsApply(romA, ipsMake(diffRom(romA, romB))) == romB .
+reduce ipsApply(romB, ipsMake(diffRom(romB, romA))) == romA .
+reduce ipsRecs(ipsMake(diffRom(romA, romB))) == 2 .
+reduce take(ipsMake(diffRom(romA, romB)), 5) == gb("PATCH") .
+reduce take(drop(ipsMake(diffRom(romA, romB)),
+                 sd(gbLen(ipsMake(diffRom(romA, romB))), 3)), 3) == gb("EOF") .
+reduce diffRom(romA, romA) == pnil .
+reduce ipsMake(pnil) == gb("PATCH") ∙ gb("EOF") .
+reduce ipsApply(romA, ipsMake(pnil)) == romA .
+reduce ipsApply(romA, gb("NOTAPATCH")) == romA .
+
+reduce slice(ipsApply(zeros(8192), ipsRle), 4096, 4) == parseHex("ee ee ee ee") .
+reduce slice(ipsApply(zeros(8192), ipsRle), 4100, 1) == parseHex("00") .
+reduce ipsRecs(ipsRle) == 1 .
+
+reduce bpsIsBps(bpsDemo) == true .
+reduce bpsSrcSize(bpsDemo) == 256 .
+reduce bpsDstSize(bpsDemo) == 512 .
+reduce bpsInfo(bpsDemo) == "BPS1 src=256 dst=512" .
+reduce bpsInfo(gb("XXXX")) == "not a BPS1 patch" .
+
+*** ---------------------------------------------------------------------------
+*** Сквозной сценарий: заголовок + строка + суммы + патч
+*** ---------------------------------------------------------------------------
+reduce gbTitle(finalRom) == "PATCHED" .
+reduce hdrChecksumOk(finalRom) == true .
+reduce globalChecksumOk(finalRom) == true .
+reduce readPtrString(finalRom, 16, 1, asciiTable, (0)) == "HELLO WORLD" .
+reduce scriptFits(finalRom, diffRom(finalRom, goodRom)) == true .
+reduce ipsApply(finalRom, ipsMake(diffRom(finalRom, goodRom))) == goodRom .
+
+*** ---------------------------------------------------------------------------
+*** VLN (gbc-num) и побитовые утилиты (gbc-bits)
+*** ---------------------------------------------------------------------------
+reduce nrVal(decodeNum(parseHex("ff"), 1000000)) == 127 .
+reduce nrVal(decodeNum(parseHex("00 81"), 1000000)) == 256 .
+reduce nrVal(decodeNum(parseHex("00 83"), 1000000)) == 512 .
+reduce nrVal(decodeNum(parseHex("7f 80"), 1000000)) == 255 .
+reduce nrVal(decodeNum(parseHex("00 ff"), 1000000)) == 16384 .
+reduce encodeNum(127) == parseHex("ff") .
+reduce encodeNum(128) == parseHex("00 80") .
+reduce encodeNum(256) == parseHex("00 81") .
+reduce nrVal(decodeNum(encodeNum(524288), 10000000)) == 524288 .
+reduce signedDecode(2) == 1 .
+reduce signedDecode(3) == -1 .
+reduce signedDecode(6) == 3 .
+reduce signedDecode(7) == -3 .
+reduce signedEncode(-1) == 3 .
+reduce signedEncode(3) == 6 .
+reduce signedEncode(-3) == 7 .
+reduce bitAt(13, 0) == 1 .
+reduce bitAt(13, 2) == 1 .
+reduce bitAt(13, 1) == 0 .
+reduce crc32(gb("123456789")) == 3421780262 .
+reduce crc32(eps) == 0 .
+reduce xor8(170, 85) == 255 .
+reduce bits(255, 3, 4) == 15 .
+reduce dump(le32(305419896)) == "78 56 34 12" .
+reduce rdLE32(le32(305419896), 0) == 305419896 .
+reduce rdBE32(be32(305419896), 0) == 305419896 .
+
+*** ---------------------------------------------------------------------------
+*** UPS: эталонный патч Flips, проверка и применение в обе стороны
+*** ---------------------------------------------------------------------------
+reduce upsIsUps(upsMake(flipsSrc, flipsDst)) == true .
+reduce upsSrcSize(upsMake(flipsSrc, flipsDst)) == 96 .
+reduce upsDstSize(upsMake(flipsSrc, flipsDst)) == 96 .
+reduce upsPatchCrcOk(upsMake(flipsSrc, flipsDst)) == true .
+reduce upsPatchCrcOk(replace(upsMake(flipsSrc, flipsDst), 6, 1, p(0))) == false .
+reduce upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) == flipsDst .
+reduce upsApply(flipsDst, upsMake(flipsSrc, flipsDst)) == flipsSrc .
+reduce upsApply(flipsSrc, gb("UPS1")) == flipsSrc .
+reduce upsTest(flipsSrc, upsMake(flipsSrc, flipsDst)) == "OK UPS forward dst=96" .
+reduce upsTest(flipsDst, upsMake(flipsSrc, flipsDst)) == "OK UPS backward dst=96" .
+reduce upsTest(gb("nope"), upsMake(flipsSrc, flipsDst)) == "UPS: source mismatch" .
+reduce upsApply(flipsSrc, upsMake(flipsSrc, flipsSrc)) == flipsSrc .
+reduce upsTest(flipsSrc, upsMake(flipsSrc, flipsSrc)) == "OK UPS forward dst=96" .
+
+*** ---------------------------------------------------------------------------
+*** BPS: эталонный патч Flips, применение и дизассемблер
+*** ---------------------------------------------------------------------------
+reduce bpsIsBps(flipsBps) == true .
+reduce bpsCheck(flipsBps) == "OK BPS src=96 dst=96 meta=0 crcSrc=5875727f crcDst=a5ceaa83 crcPatch=77ac4f49" .
+reduce bpsTest(flipsSrc, flipsBps) == "OK BPS dst=96" .
+reduce bpsApply(flipsSrc, flipsBps) == flipsDst .
+reduce patchApply(flipsSrc, flipsBps) == flipsDst .
+reduce bpsMeta(flipsBps) == eps .
+reduce bpsPatchCrcOk(replace(flipsBps, 6, 1, p(0))) == false .
+reduce bpsDisasm(flipsBps) == "SourceRead len=4; TargetRead len=4; SourceRead len=36; TargetRead len=8; SourceRead len=29; TargetCopy len=15 delta=80; " .
+reduce bpsApply(flipsSrc, gb("BPS1")) == flipsSrc .
+
+*** ---------------------------------------------------------------------------
+*** Круговорот: свой BPS и UPS применяются и своим, и Flips
+*** ---------------------------------------------------------------------------
+reduce bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, eps)) == flipsDst .
+reduce bpsApply(flipsSrc, bpsMake(flipsSrc, flipsDst, gb("meta"))) == flipsDst .
+reduce bpsMeta(bpsMake(flipsSrc, flipsDst, gb("meta"))) == gb("meta") .
+reduce upsApply(flipsSrc, upsMake(flipsSrc, flipsDst)) == flipsDst .
+reduce patchApply(flipsSrc, flipsIps) == flipsDst .
+reduce ipsRecs(flipsIps) == 3 .
+reduce patchType(flipsIps) == "IPS" .
+reduce patchType(flipsBps) == "BPS" .
+reduce patchType(upsMake(flipsSrc, flipsDst)) == "UPS" .
+reduce patchType(gb("XXXXX")) == "unknown" .
+
+*** ---------------------------------------------------------------------------
+*** Графика (gbc-gfx): пиксели, арт, палитры, правка тайла
+*** ---------------------------------------------------------------------------
+reduce tileSize(2) == 16 .
+reduce tileSize(4) == 32 .
+reduce tile2Pixel(gfxT2, 0, 0) == 1 .
+reduce tile2Pixel(gfxT2, 1, 0) == 0 .
+reduce tile2Pixel(gfxT2, 3, 3) == 1 .
+reduce tile2Pixel(gfxT2, 7, 7) == 1 .
+reduce tile4Pixel(gfxT4, 0, 0) == 1 .
+reduce tile4Pixel(gfxT4, 7, 7) == 1 .
+reduce tile4Pixel(gfxT4, 0, 7) == 8 .
+reduce tile4Pixel(gfxT4, 0, 0) == 1 .
+reduce tilePixel(gfxT4, 4, 7, 7) == 1 .
+reduce tilePixel(gfxT2, 2, 3, 3) == 1 .
+reduce tilePixel(gfxT2, 8, 3, 3) == 0 .
+reduce tileArt(gfxT2, 2) == "o.......\n.o......\n..o.....\n...o....\n....o...\n.....o..\n......o.\n.......o\n" .
+reduce tileArtFlat(gfxT2, 2) == "o......./.o....../..o...../...o..../....o.../.....o../......o./.......o" .
+reduce length(tileArtFlat(gfxT2, 2)) == 71 .
+reduce length(tileArt(gfxT2, 2)) == 72 .
+reduce tileRowArt(gfxT2, 2, 0, 0) == "o......." .
+reduce tilesCount(gfxT2, 2) == 1 .
+reduce length(tilesArt(gfxT2 ∙ gfxT2, 2)) == 158 .
+reduce tilesCount(gfxT2 ∙ gfxT2, 2) == 2 .
+reduce rgb555(31, 0, 0) == 31 .
+reduce rgb555(0, 31, 0) == 992 .
+reduce rgb555(0, 0, 31) == 31744 .
+reduce palR(rgb555(7, 9, 11)) == 7 .
+reduce palG(rgb555(7, 9, 11)) == 9 .
+reduce palB(rgb555(7, 9, 11)) == 11 .
+reduce palHex(rgb555(31, 0, 0)) == "#ff0000" .
+reduce palHex(rgb555(0, 31, 0)) == "#00ff00" .
+reduce palHex(rgb555(0, 0, 31)) == "#0000ff" .
+reduce palHex(rgb555(31, 31, 31)) == "#ffffff" .
+reduce palName(rgb555(31, 0, 0)) == "red" .
+reduce palName(rgb555(31, 31, 31)) == "white" .
+reduce palName(rgb555(0, 0, 0)) == "black" .
+reduce palName(rgb555(0, 31, 0)) == "green" .
+reduce palSize(2) == 8 .
+reduce palSize(4) == 16 .
+reduce palGet(palSet(zeros(8), 2, rgb555(31, 0, 0)), 2) == 31 .
+reduce palHexes(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3)
+   == "#ffffff #ff0000 #000000" .
+reduce palNames(palSet(palSet(palSet(zeros(8), 0, rgb555(31,31,31)), 1, rgb555(31,0,0)), 2, rgb555(0,0,0)), 3)
+   == "white red black" .
+reduce tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 0, 0) == 3 .
+reduce tilePixel(editPixel(gfxT2, 2, 7, 7, 2), 2, 7, 7) == 2 .
+reduce tilePixel(editPixel(gfxT2, 2, 0, 0, 3), 2, 7, 7) == 1 .
+reduce tilePixel(editPixel(gfxT4, 4, 0, 0, 12), 4, 0, 0) == 12 .
+reduce tilePixel(editPixel(gfxT4, 4, 7, 7, 15), 4, 7, 7) == 15 .
+reduce tilePixel(editPixel(gfxT4, 4, 0, 7, 14), 4, 7, 7) == 1 .
+reduce gbLen(editPixel(gfxT2, 2, 0, 0, 3)) == 16 .
+reduce setBit(255, 0, 0) == 254 .
+reduce setBit(0, 7, 1) == 128 .
+reduce screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 0, 0) == "o.......o......." .
+reduce screenLine(gfxT2 ∙ gfxT2, parseHex("00 01"), 2, 2, 0, 1, 0) == ".o.......o......" .
+
+*** ---------------------------------------------------------------------------
+*** Музыка (gbc-music): регистры APU, поток событий, ноты, MIDI
+*** ---------------------------------------------------------------------------
+reduce NR13 == 65299 .
+reduce NR14 == 65300 .
+reduce NR52 == 65318 .
+reduce regName(NR13) == "NR13" .
+reduce regName(NR14) == "NR14" .
+reduce regName(65000) == "FFe8" .
+reduce evKind(1) == "WRITE" .
+reduce evKind(2) == "WAIT" .
+reduce evKind(0) == "END" .
+reduce streamText(apuStream) == "WRITE NR13=40; WRITE NR14=86; WAIT 60; END" .
+reduce streamText(eps) == "END" .
+reduce countWait(apuStream) == 1 .
+reduce totalTicks(apuStream) == 60 .
+reduce ch1Freq(64, 134) == 1600 .
+reduce ch1Trigger(134) == true .
+reduce ch1Trigger(6) == false .
+reduce ch1FreqOf(apuStream) == 1600 .
+reduce regToFreq(1792) == 512 .
+reduce regToFreq(0) == 64 .
+reduce freqToReg(440) == 1751 .
+reduce noteName(57) == "A4" .
+reduce noteName(60) == "C5" .
+reduce noteName(0) == "C0" .
+reduce noteLetter(11) == "B" .
+reduce noteFreq(57) == 440 .
+reduce noteFreq(69) == 867 .
+reduce noteFreq(45) == 216 .
+reduce noteFreq(81) == 1719 .
+reduce nearestNote(440) == 57 .
+reduce nearestNote(880) == 69 .
+reduce nearestNote(261) == 48 .
+reduce dump(mvlq(0)) == "00" .
+reduce dump(mvlq(127)) == "7f" .
+reduce dump(mvlq(128)) == "81 00" .
+reduce dump(mvlq(1000)) == "87 68" .
+reduce dump(midiHeader(1)) == "4d 54 68 64 00 00 00 06 00 01 00 01 00 18" .
+reduce gbLen(midiFile(apuStream)) == 42 .
+reduce gbLen(midiFromNotes(parseHex("39 18 3c 18"))) == 49 .
+reduce slice(midiFile(apuStream), 0, 4) == gb("MThd") .
+reduce slice(midiFile(apuStream), 14, 4) == gb("MTrk") .
+reduce slice(midiFile(apuStream), 22, 7) == parseHex("00 ff 51 03 06 1a 80") .
+reduce slice(midiFile(apuStream), 29, 6) == parseHex("90 32 64 50 80 32") .
+reduce slice(midiFile(apuStream), 36, 4) == parseHex("84 58 00 ff") .
+reduce slice(midiFile(apuStream), 40, 2) == parseHex("2f 00") .
+reduce pad("ab", 4, " ") == "ab  " .
+reduce trackerLine(1, 1, 57) == "1   | ch1 | A4  | 440 Hz" .
+reduce trackerNote(1, 57, 24) == "1   | A4  | 24  | " .
+reduce trackerHeader == "step| note | tick | " .
+
+*** ---------------------------------------------------------------------------
+*** Шрифты: разбор BDF, адаптация, рендер тайлов, вставка в ROM
+*** ---------------------------------------------------------------------------
+reduce gsSize(miniSet) == 3 .
+reduce gsHas(miniSet, 65) == true .
+reduce gsHas(miniSet, 67) == false .
+reduce glW(gsFind(miniSet, 65)) == 8 .
+reduce glH(gsFind(miniSet, 65)) == 8 .
+reduce glPix(gsFind(miniSet, 65), 1, 1) == 0 .
+reduce glPix(gsFind(miniSet, 65), 3, 1) == 1 .
+reduce glPix(gsFind(miniSet, 65), 0, 0) == 0 .
+reduce glRowByte(gsFind(miniSet, 65), 1) == 24 .
+reduce glyphArt(gsFind(miniSet, 65)) == "........\n...##...\n..#..#..\n.#....#.\n.#....#.\n.######.\n.#....#.\n.#....#.\n" .
+reduce dump(tile1FromGlyph(gsFind(miniSet, 65))) == "00 18 24 42 42 7e 42 42" .
+reduce dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) == "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00" .
+reduce dump(tile2FromGlyph(gsFind(miniSet, 65), 2)) == "00 00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42" .
+reduce dump(tile2FromGlyph(gsFind(miniSet, 65), 3)) == "00 00 18 18 24 24 42 42 42 42 7e 7e 42 42 42 42" .
+reduce dump(fontTiles(miniSet, 65, 2, 1)) == "00 00 18 00 24 00 42 00 42 00 7e 00 42 00 42 00 00 00 7c 00 42 00 42 00 7c 00 42 00 42 00 7c 00" .
+reduce dump(fontTiles1(miniSet, 65, 2)) == "00 18 24 42 42 7e 42 42 00 7c 42 42 7c 42 42 7c" .
+reduce gbLen(fontTiles(miniSet, 65, 2, 1)) == 32 .
+reduce fontTbl(65, 3) == "41=A\n42=B\n43=C\n" .
+reduce glH(glTrim(gsFind(miniSet, 33))) == 7 .
+reduce glW(glTrim(gsFind(miniSet, 33))) == 8 .
+reduce glyphArt(glAdapt(gsFind(miniSet, 33), 1)) == "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n" .
+reduce glyphArt(glAdapt(gsFind(miniSet, 33), 0)) == "........\n...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n" .
+reduce glyphArt(glAdapt(gsFind(miniSet, 33), 4)) == "...##...\n...##...\n...##...\n...##...\n...##...\n........\n...##...\n........\n" .
+reduce glyphArt(glAdapt(gsFind(miniSet, 33), 3)) == "........\n...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n" .
+reduce glyphArt(glAdapt(gsFind(miniSet, 33), 2)) == "...###..\n...###..\n...###..\n...###..\n...###..\n........\n...###..\n........\n" .
+reduce dump(glRows(glShiftDown(glTrim(gsFind(miniSet, 33)), 3))) == "00 00 00 18 18 18 18 18" .
+reduce dump(slice(fontRom, 16640, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) .
+reduce dump(slice(fontRom, 16656, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 66), 1)) .
+reduce insertFontTiles(bankedRom, zeros(16), 1, 16390) == replace(bankedRom, 16390, 16, zeros(16)) .
+reduce dump(slice(insertFontTilesAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1), 16385, 16)) == dump(tile2FromGlyph(gsFind(miniSet, 65), 1)) .
+reduce dump(slice(applyScript(rawRom, fontPatchAuto(rawRom, fontTiles(miniSet, 65, 1, 1), 1, 32)), 32, 2)) == "01 40" .
+reduce dump(slice(applyScript(rawRom, fontPatch(fontTiles(miniSet, 66, 1, 1), 1, 16640, 32)), 32, 2)) == "00 41" .
+
+*** Шрифты: служебные детали разбора и сырые форматы
+reduce trimCR("AB" + char(13)) == "AB" .
+reduce trimCR("AB") == "AB" .
+reduce leadNum(" 12 34") == 12 .
+reduce encVal("ENCODING 65") == 65 .
+reduce encVal("ENCODING -1") == 999 .
+reduce bbxW("BBX 8 16 0 -4") == 8 .
+reduce bbxH("BBX 8 16 0 -4") == 16 .
+reduce isHexLine("7C") == true .
+reduce isHexLine("STARTCHAR") == false .
+reduce lineByte("7C") == 124 .
+reduce gsSize(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2)) == 2 .
+reduce glyphArt(gsFind(rawGlyphs(parseHex("00 18 24 42 42 7E 42 42 FF FF FF FF FF FF FF FF"), 8, 8, 65, 2), 66)) == "########\n########\n########\n########\n########\n########\n########\n########\n" .
+reduce gsSize(psf1Glyphs(parseHex("36 04 00 08") ∙ zeros(8) ∙ zeros(2048))) == 256 .
+reduce gsSize(psf1Glyphs(zeros(16))) == 0 .
+reduce gsSize(bdfParse("")) == 0 .
+reduce glBold(gl(8, 2, parseHex("00 18"))) == gl(8, 2, parseHex("00 1C")) .
+reduce gsAdapt(miniSet, 1) == gsAdapt(miniSet, 1) .
+reduce gsArt(miniSet, 65) == glyphArt(gsFind(miniSet, 65)) .

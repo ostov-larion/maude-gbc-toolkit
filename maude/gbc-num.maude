@@ -1,0 +1,95 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-num.maude
+***
+***  VLN-числа форматов UPS и BPS (кодировка byuu).
+***
+***  ВНИМАНИЕ: это НЕ LEB128. Схема (по спецификации beat/Flips):
+***      encode(n):
+***        repeat: x = n & 0x7F; n >>= 7;
+***                if n == 0: emit(0x80 | x); stop
+***                emit(x); n = n - 1
+***      decode: data = 0; shift = 1;
+***        read x: data += (x & 0x7F) * shift;
+***                if x & 0x80: stop
+***                shift <<= 7; data += shift   (эквивалент: acc = (acc+1)<<7)
+***
+***  Примеры: 0->_80, 127->_ff, 128->_00 80, 255->_7f 80, 256->_00 81,
+***            16384->_00 ff.
+***
+***  Знаковое смещение (SourceCopy/TargetCopy в BPS):
+***      encoded = |offset| << 1 | sign,  sign = 1 -> отрицательное.
+***
+***  Для отладки предусмотрен альтернативный декодер vlnPlain (обычный
+***  7-битный little-endian без смещения) -- он НЕ соответствует формату.
+***
+******************************************************************************
+
+load gbc-bits.maude .
+
+fmod GBC-NUM is
+  protecting GBC-BITS .
+
+  sort NumRes .
+  op nr : Nat GBStr -> NumRes [ctor] .
+  op nrVal : NumRes -> Nat .
+  eq nrVal(nr(N, B)) = N .
+  op nrRest : NumRes -> GBStr .
+  eq nrRest(nr(N, B)) = B .
+
+  vars N X Shift Acc Lim : Nat .
+  var  B : GBStr .
+  vars K : Nat .
+  var  I : Int .
+
+  *** ------------------------------------------------------------------
+  *** Декодирование
+  *** ------------------------------------------------------------------
+  *** decodeNum(B, limit): остановиться, если результат превысил limit
+  *** Защита от зацикливания на битых патчах: тогда значение = limit+1.
+  op decodeNumAux : GBStr Nat Nat Nat -> NumRes .
+  eq decodeNumAux(eps, Shift, Acc, Lim) = nr(Acc, eps) .
+  eq decodeNumAux(p(N) ∙ B, Shift, Acc, Lim) =
+     if sd(Lim + 1, Acc + (N rem 128) * Shift) == 0 then nr(Lim + 1, B)
+     else if N >= 128 then nr(Acc + (N rem 128) * Shift, B)
+     else decodeNumAux(B, Shift * 128, Acc + (N rem 128) * Shift + Shift * 128, Lim)
+     fi fi .
+
+  op decodeNum : GBStr Nat -> NumRes .
+  eq decodeNum(B, Lim) = decodeNumAux(B, 1, 0, Lim) .
+
+  *** Удобные обёртки
+  op numAt : GBStr -> NumRes .
+  eq numAt(B) = decodeNum(B, 1000000000) .
+
+  *** ------------------------------------------------------------------
+  *** Кодирование
+  *** ------------------------------------------------------------------
+  op encodeNum : Nat -> GBStr .
+  eq encodeNum(N) =
+     if (N rem 128) == 0 and N == 0 then p(128)
+     else if N < 128 then p(N + 128)
+     else p(N rem 128) ∙ encodeNum((N quo 128) - 1) fi fi .
+
+  *** ------------------------------------------------------------------
+  *** Знаковые смещения BPS
+  *** ------------------------------------------------------------------
+  op signedDecode : Nat -> Int .
+  eq signedDecode(N) = if (N rem 2) == 1 then -(N quo 2) else N quo 2 fi .
+
+  op signedEncode : Int -> Nat .
+  eq signedEncode(I) = if I < 0 then 2 * abs(I) + 1 else 2 * abs(I) fi .
+
+  *** ------------------------------------------------------------------
+  *** Альтернативный (нестандартный) декодер -- только для сравнения
+  *** ------------------------------------------------------------------
+  op vlnPlainAux : GBStr Nat Nat -> NumRes .
+  eq vlnPlainAux(eps, Shift, Acc) = nr(Acc, eps) .
+  eq vlnPlainAux(p(N) ∙ B, Shift, Acc) =
+     if N >= 128 then nr(Acc + (N rem 128) * Shift, B)
+     else vlnPlainAux(B, Shift * 128, Acc + N * Shift) fi .
+
+  op vlnPlain : GBStr -> NumRes .
+  eq vlnPlain(B) = vlnPlainAux(B, 1, 0) .
+
+endfm

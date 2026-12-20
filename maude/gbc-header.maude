@@ -1,0 +1,238 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-header.maude
+***
+***  Заголовок картриджа Game Boy / Game Boy Color (0x0100 - 0x014F),
+***  декодирование полей, определение MBC, размеров ROM/RAM,
+***  контрольные суммы заголовка и глобальная контрольная сумма ROM.
+***
+***  Ссылки:
+***    * GB: 0100-0103  entry point (nop; jp 0150)
+***    * 0104-0133      Nintendo logo (48 байт)
+***    * 0134-0142      title (15 байт; в GBC-картриджах 15-й байт 0x143
+***                     занят CGB-флагом)
+***    * 0143           CGB flag: 0x80 (CGB-совместимая), 0xC0 (только CGB)
+***    * 0144-0145      new licensee code (ASCII)
+***    * 0146           SGB flag (0x03 = SGB)
+***    * 0147           cartridge type (MBC)
+***    * 0148           ROM size code
+***    * 0149           RAM size code
+***    * 014A           destination code (0x00 Japan, 0x01 overseas)
+***    * 014B           old licensee code
+***    * 014C           mask ROM version number
+***    * 014D           header checksum
+***    * 014E-014F      global checksum (big-endian)
+***
+******************************************************************************
+
+load gbc-core.maude .
+
+fmod GBC-HEADER is
+  protecting GBC-CORE .
+
+  *** Прямые смещения (для читаемости)
+  op OFF-TITLE     : -> Nat .  eq OFF-TITLE = 308 .
+  op OFF-CGB       : -> Nat .  eq OFF-CGB = 323 .
+  op OFF-SGB       : -> Nat .  eq OFF-SGB = 326 .
+  op OFF-CART      : -> Nat .  eq OFF-CART = 327 .
+  op OFF-ROMSIZE   : -> Nat .  eq OFF-ROMSIZE = 328 .
+  op OFF-RAMSIZE   : -> Nat .  eq OFF-RAMSIZE = 329 .
+  op OFF-DEST      : -> Nat .  eq OFF-DEST = 330 .
+  op OFF-LICOLD    : -> Nat .  eq OFF-LICOLD = 331 .
+  op OFF-VERSION   : -> Nat .  eq OFF-VERSION = 332 .
+  op OFF-HDRSUM    : -> Nat .  eq OFF-HDRSUM = 333 .
+  op OFF-GLOBAL    : -> Nat .  eq OFF-GLOBAL = 334 .
+
+  vars ROM : GBStr .
+  var  N   : Nat .
+  var  X   : String .
+  var  B   : Bool .
+
+  *** ------------------------------------------------------------------
+  *** Поля заголовка
+  *** ------------------------------------------------------------------
+  *** Заголовок: 15 байт 0x134-0x142, хвостовые нули отбрасываются.
+  op gbTitleRaw : GBStr -> GBStr .
+  eq gbTitleRaw(ROM) = slice(ROM, 308, 15) .
+
+  op trimZeros : GBStr -> GBStr .
+  eq trimZeros(eps) = eps .
+  eq trimZeros(p(0) ∙ ROM) = eps .
+  eq trimZeros(p(K) ∙ ROM) = p(K) ∙ trimZeros(ROM) [owise] .
+
+  op gbTitle : GBStr -> String .
+  eq gbTitle(ROM) = str(trimZeros(gbTitleRaw(ROM))) .
+
+  op gbCgbFlag : GBStr -> Nat .
+  eq gbCgbFlag(ROM) = at(ROM, 323) .
+
+  op gbSgbFlag : GBStr -> Nat .
+  eq gbSgbFlag(ROM) = at(ROM, 326) .
+
+  op gbCartType : GBStr -> Nat .
+  eq gbCartType(ROM) = at(ROM, 327) .
+
+  op gbRomSizeCode : GBStr -> Nat .
+  eq gbRomSizeCode(ROM) = at(ROM, 328) .
+
+  op gbRamSizeCode : GBStr -> Nat .
+  eq gbRamSizeCode(ROM) = at(ROM, 329) .
+
+  op gbDestination : GBStr -> Nat .
+  eq gbDestination(ROM) = at(ROM, 330) .
+
+  op gbVersion : GBStr -> Nat .
+  eq gbVersion(ROM) = at(ROM, 332) .
+
+  op gbHeaderChecksum : GBStr -> Nat .
+  eq gbHeaderChecksum(ROM) = at(ROM, 333) .
+
+  op gbGlobalChecksum : GBStr -> Nat .
+  eq gbGlobalChecksum(ROM) = 256 * at(ROM, 334) + at(ROM, 335) .
+
+  op gbLicOld : GBStr -> Nat .
+  eq gbLicOld(ROM) = at(ROM, 331) .
+
+  op gbLicNew : GBStr -> String .
+  eq gbLicNew(ROM) = str(slice(ROM, 324, 2)) .
+
+  op gbEntry : GBStr -> GBStr .
+  eq gbEntry(ROM) = slice(ROM, 256, 4) .
+
+  op gbLogo : GBStr -> GBStr .
+  eq gbLogo(ROM) = slice(ROM, 260, 48) .
+
+  *** ------------------------------------------------------------------
+  *** Контрольные суммы
+  *** ------------------------------------------------------------------
+  *** Header checksum: x = 0; для i = 0x134..0x14C (25 байт): x = x - b - 1 (mod 256).
+  *** Эквивалентно: x = (256 - ((sum(b) + 25) mod 256)) mod 256.
+  vars K : Nat .
+  op hdrChecksumCalc : GBStr -> Nat .
+  eq hdrChecksumCalc(ROM) =
+     (256 - ((sumBytes(slice(ROM, 308, 25)) + 25) rem 256)) rem 256 .
+
+  *** Глобальная контрольная сумма: сумма всех байт ROM, кроме 0x14E-0x14F.
+  op globalChecksumCalc : GBStr -> Nat .
+  eq globalChecksumCalc(ROM) =
+     (sumBytes(ROM) - at(ROM, 334) - at(ROM, 335)) rem 65536 .
+
+  op hdrChecksumOk : GBStr -> Bool .
+  eq hdrChecksumOk(ROM) = hdrChecksumCalc(ROM) == gbHeaderChecksum(ROM) .
+
+  op globalChecksumOk : GBStr -> Bool .
+  eq globalChecksumOk(ROM) = globalChecksumCalc(ROM) == gbGlobalChecksum(ROM) .
+
+  *** Починить обе контрольные суммы в образе ROM.
+  op fixHeaderChecksum : GBStr -> GBStr .
+  eq fixHeaderChecksum(ROM) =
+     replace(ROM, 333, 1, p(hdrChecksumCalc(ROM))) .
+
+  op fixGlobalChecksum : GBStr -> GBStr .
+  eq fixGlobalChecksum(ROM) =
+     replace(ROM, 334, 2, p((globalChecksumCalc(ROM) quo 256) rem 256)
+                       ∙ p(globalChecksumCalc(ROM) rem 256)) .
+
+  op fixChecksums : GBStr -> GBStr .
+  eq fixChecksums(ROM) = fixGlobalChecksum(fixHeaderChecksum(ROM)) .
+
+  *** ------------------------------------------------------------------
+  *** Декодирование картриджа
+  *** ------------------------------------------------------------------
+  op mbcName : Nat -> String .
+  eq mbcName(0) = "ROM ONLY" .
+  eq mbcName(1) = "MBC1" .
+  eq mbcName(2) = "MBC1+RAM" .
+  eq mbcName(3) = "MBC1+RAM+BATTERY" .
+  eq mbcName(5) = "MBC2" .
+  eq mbcName(6) = "MBC2+BATTERY" .
+  eq mbcName(8) = "ROM+RAM" .
+  eq mbcName(9) = "ROM+RAM+BATTERY" .
+  eq mbcName(11) = "MMM01" .
+  eq mbcName(12) = "MMM01+RAM" .
+  eq mbcName(13) = "MMM01+RAM+BATTERY" .
+  eq mbcName(15) = "MBC3+TIMER+BATTERY" .
+  eq mbcName(16) = "MBC3+TIMER+RAM+BATTERY" .
+  eq mbcName(17) = "MBC3" .
+  eq mbcName(18) = "MBC3+RAM" .
+  eq mbcName(19) = "MBC3+RAM+BATTERY" .
+  eq mbcName(25) = "MBC5" .
+  eq mbcName(26) = "MBC5+RAM" .
+  eq mbcName(27) = "MBC5+RAM+BATTERY" .
+  eq mbcName(28) = "MBC5+RUMBLE" .
+  eq mbcName(29) = "MBC5+RUMBLE+RAM" .
+  eq mbcName(30) = "MBC5+RUMBLE+RAM+BATTERY" .
+  eq mbcName(252) = "POCKET CAMERA" .
+  eq mbcName(253) = "BANDAI TAMA5" .
+  eq mbcName(254) = "HuC3" .
+  eq mbcName(255) = "HuC1+RAM+BATTERY" .
+  eq mbcName(N) = "UNKNOWN(" + string(N, 16) + ")" [owise] .
+
+  *** Размер ROM в килобайтах по коду 0x0148: 32 << code.
+  op romSizeKb : Nat -> Nat .
+  eq romSizeKb(0) = 32 .
+  eq romSizeKb(1) = 64 .
+  eq romSizeKb(2) = 128 .
+  eq romSizeKb(3) = 256 .
+  eq romSizeKb(4) = 512 .
+  eq romSizeKb(5) = 1024 .
+  eq romSizeKb(6) = 2048 .
+  eq romSizeKb(7) = 4096 .
+  eq romSizeKb(8) = 8192 .
+  eq romSizeKb(9) = 16384 .
+  eq romSizeKb(N) = 0 [owise] .
+
+  op romSizeBytes : Nat -> Nat .
+  eq romSizeBytes(N) = romSizeKb(N) * 1024 .
+
+  *** Размер RAM в байтах по коду 0x0149.
+  op ramSizeBytes : Nat -> Nat .
+  eq ramSizeBytes(0) = 0 .
+  eq ramSizeBytes(1) = 2048 .
+  eq ramSizeBytes(2) = 8192 .
+  eq ramSizeBytes(3) = 32768 .
+  eq ramSizeBytes(4) = 131072 .
+  eq ramSizeBytes(5) = 65536 .
+  eq ramSizeBytes(N) = 0 [owise] .
+
+  *** Тип платформы по флагу CGB.
+  op platform : GBStr -> String .
+  eq platform(ROM) =
+     if gbCgbFlag(ROM) == 192 then "CGB-only"
+     else if gbCgbFlag(ROM) == 128 then "CGB-compatible"
+     else "DMG" fi fi .
+
+  *** Сводка заголовка одной строкой.
+  op ckPart : Bool Nat -> String .                    *** (ok, значение в hex)
+  eq ckPart(B, N) = (if B then "OK" else "BAD" fi) + ":" + hex(N) .
+
+  op headerInfo : GBStr -> String .
+  eq headerInfo(ROM) =
+     "title=[" + gbTitle(ROM) + "]" +
+     " platform=" + platform(ROM) +
+     " cart=" + mbcName(gbCartType(ROM)) +
+     " rom=" + string(romSizeKb(gbRomSizeCode(ROM)), 10) + "KB" +
+     " ram=" + string(ramSizeBytes(gbRamSizeCode(ROM)), 10) + "B" +
+     " ver=" + string(gbVersion(ROM), 16) +
+     " hdrCk=" + ckPart(hdrChecksumOk(ROM), gbHeaderChecksum(ROM)) +
+     " calc=" + hex(hdrChecksumCalc(ROM)) +
+     " globCk=" + ckPart(globalChecksumOk(ROM), gbGlobalChecksum(ROM)) +
+     " calc=" + hex4(globalChecksumCalc(ROM)) .
+
+  *** ------------------------------------------------------------------
+  *** Сборка/правка заголовка
+  *** ------------------------------------------------------------------
+  op setTitle : GBStr String -> GBStr .
+  eq setTitle(ROM, X) =
+     replace(ROM, 308, 15, take(gb(X), 15) ∙ zeros(padTo15(length(X)))) .
+
+  op padTo15 : Nat -> Nat .
+  eq padTo15(N) = if N < 15 then 15 - N else 0 fi .
+
+  op setCgbFlag : GBStr Nat -> GBStr .
+  eq setCgbFlag(ROM, N) = replace(ROM, 323, 1, p(N)) .
+
+  op setCartType : GBStr Nat -> GBStr .
+  eq setCartType(ROM, N) = replace(ROM, 327, 1, p(N)) .
+
+endfm
