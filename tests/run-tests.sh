@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ---------------------------------------------------------------------------
-#  GBC TOOLKIT -- tests/run-tests.sh
-#  Прогон toolkit-tests.maude в Maude и проверка, что все тесты дали true.
+#  GBC TOOLKIT -- proof-suite runner
 #
-#  Использование:
-#      tests/run-tests.sh [путь-к-бинарнику-maude]
-#  Если бинарник не указан, берётся $MAUDE, затем "maude" из PATH.
+#  The acceptance suite is intentionally made of Maude search commands, not
+#  reduce assertions.  Each obligation must reach `proved` once through:
+#    * concrete breadth-first `search`;
+#    * variant-based `vu-narrow`.
 #
-#  Замечание: Maude по умолчанию имеет небольшой лимит стека; для ROM
-#  в десятки килобайт его нужно снять (ulimit -s unlimited).
+#  Usage:
+#      tests/run-tests.sh [path-to-maude]
 # ---------------------------------------------------------------------------
 set -u
 
@@ -16,38 +16,53 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAUDE_BIN="${1:-${MAUDE:-maude}}"
 
 if ! command -v "$MAUDE_BIN" >/dev/null 2>&1 && [ ! -x "$MAUDE_BIN" ]; then
-  echo "ОШИБКА: бинарник Maude не найден (искали '$MAUDE_BIN')." >&2
-  echo "Установите Maude 3.x или передайте путь: tests/run-tests.sh /path/to/maude" >&2
+  echo "ERROR: Maude binary not found ('$MAUDE_BIN')." >&2
+  echo "Pass a Maude 3.x binary: tests/run-tests.sh /path/to/maude" >&2
   exit 127
 fi
 
+# ROM-sized equational normalization can exceed Maude's default stack.
 ulimit -s unlimited 2>/dev/null || true
 
 OUT="$(cd "$SCRIPT_DIR" && MAUDE_LIB="$SCRIPT_DIR/../maude" \
         "$MAUDE_BIN" toolkit-tests.maude 2>&1)"
 STATUS=$?
 
-PASS_EXPECTED=$(grep -c "^reduce " "$SCRIPT_DIR/toolkit-tests.maude")
-PASS=$(printf '%s\n' "$OUT" | grep -c 'result Bool: true')
-FAIL=$(printf '%s\n' "$OUT" | grep -c 'result Bool: false')
-WARN=$(printf '%s\n' "$OUT" | grep -c 'Warning')
-FATAL=$(printf '%s\n' "$OUT" | grep -cE 'Fatal error|stack overflow')
+EXPECTED_SEARCH=$(grep -c '^search ' "$SCRIPT_DIR/toolkit-tests.maude")
+EXPECTED_NARROW=$(grep -c '^vu-narrow ' "$SCRIPT_DIR/toolkit-tests.maude")
+EXPECTED=$((EXPECTED_SEARCH + EXPECTED_NARROW))
+SOLUTIONS=$(printf '%s\n' "$OUT" | grep -c '^Solution 1' || true)
+NO_SOLUTION=$(printf '%s\n' "$OUT" | grep -c '^No solution' || true)
+EXTRA_SOLUTIONS=$(printf '%s\n' "$OUT" | grep -cE '^Solution [2-9][0-9]*' || true)
+WARN=$(printf '%s\n' "$OUT" | grep -c 'Warning' || true)
+FATAL=$(printf '%s\n' "$OUT" | grep -cE 'Fatal error|stack overflow' || true)
 
-echo "----------------------------------------------------------"
-echo "  GBC toolkit: тесты"
-echo "----------------------------------------------------------"
-echo "  пройдено (true):   $PASS из $PASS_EXPECTED"
-echo "  провалено (false): $FAIL"
-echo "  предупреждений:    $WARN"
-echo "  фатальных ошибок:  $FATAL"
-echo "----------------------------------------------------------"
+printf '%s\n' '----------------------------------------------------------'
+printf '%s\n' '  GBC toolkit: search/vu-narrow proof suite'
+printf '%s\n' '----------------------------------------------------------'
+printf '  search obligations:       %s\n' "$EXPECTED_SEARCH"
+printf '  vu-narrow obligations:    %s\n' "$EXPECTED_NARROW"
+printf '  expected proof witnesses: %s\n' "$EXPECTED"
+printf '  reached `proved`:         %s\n' "$SOLUTIONS"
+printf '  no-solution obligations:  %s\n' "$NO_SOLUTION"
+printf '  extra solutions:          %s\n' "$EXTRA_SOLUTIONS"
+printf '  warnings:                 %s\n' "$WARN"
+printf '  fatal errors:             %s\n' "$FATAL"
+printf '%s\n' '----------------------------------------------------------'
 
-if [ "$STATUS" -ne 0 ] || [ "$FAIL" -ne 0 ] || [ "$WARN" -ne 0 ] || [ "$FATAL" -ne 0 ] || [ "$PASS" -ne "$PASS_EXPECTED" ]; then
-  echo "РЕЗУЛЬТАТ: FAIL"
-  # показать подробности по провалам
-  printf '%s\n' "$OUT" | awk 'BEGIN{RS="=========================================="} /result Bool: false|Warning|Fatal/ {print}' | head -40
+if [ "$STATUS" -ne 0 ] || \
+   [ "$SOLUTIONS" -ne "$EXPECTED" ] || \
+   [ "$NO_SOLUTION" -ne 0 ] || \
+   [ "$EXTRA_SOLUTIONS" -ne 0 ] || \
+   [ "$WARN" -ne 0 ] || \
+   [ "$FATAL" -ne 0 ]; then
+  printf '%s\n' 'RESULT: FAIL'
+  printf '%s\n' "$OUT" \
+    | awk 'BEGIN{RS="=========================================="}
+           /No solution|Warning|Fatal error|stack overflow|Solution [2-9]/ {print}' \
+    | head -80
   exit 1
 fi
 
-echo "РЕЗУЛЬТАТ: OK ($PASS проверок)"
+printf 'RESULT: OK (%s proof witnesses)\n' "$EXPECTED"
 exit 0

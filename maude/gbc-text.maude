@@ -165,27 +165,31 @@ fmod GBC-TEXT is
   *** Разбиение по строкам, затем разбор каждой строки.
   op unescape : String -> String .
   eq unescape("") = "" .
-  eq unescape(X) =
-     if substr(X, 0, 2) == "\\n" then char(10) + unescape(substr(X, 2, length(X)))
-     else if substr(X, 0, 2) == "\\r" then char(13) + unescape(substr(X, 2, length(X)))
-     else if substr(X, 0, 2) == "\\t" then char(9) + unescape(substr(X, 2, length(X)))
-     else if substr(X, 0, 2) == "\\\\" then "\\" + unescape(substr(X, 2, length(X)))
-     else if substr(X, 0, 2) == "\\x" then
-             char(hexVal(substr(X, 2, 1)) * 16 + hexVal(substr(X, 3, 1)))
-             + unescape(substr(X, 4, length(X)))
-     else substr(X, 0, 1) + unescape(substr(X, 1, length(X)))
-     fi fi fi fi fi .
+  ceq unescape(X) = char(10) + unescape(substr(X, 2, length(X)))
+     if substr(X, 0, 2) == "\\n" .
+  ceq unescape(X) = char(13) + unescape(substr(X, 2, length(X)))
+     if substr(X, 0, 2) == "\\r" .
+  ceq unescape(X) = char(9) + unescape(substr(X, 2, length(X)))
+     if substr(X, 0, 2) == "\\t" .
+  ceq unescape(X) = "\\" + unescape(substr(X, 2, length(X)))
+     if substr(X, 0, 2) == "\\\\" .
+  ceq unescape(X) =
+     char(hexVal(substr(X, 2, 1)) * 16 + hexVal(substr(X, 3, 1)))
+     + unescape(substr(X, 4, length(X)))
+     if length(X) >= 4 /\ substr(X, 0, 2) == "\\x" /\
+        isHexChar(substr(X, 2, 1)) /\ isHexChar(substr(X, 3, 1)) .
+  eq unescape(X) = substr(X, 0, 1) + unescape(substr(X, 1, length(X))) [owise] .
 
   op parseTblLine : String -> Table .
-  eq parseTblLine(X) =
-     if length(X) == 0 then tnil
-     else if substr(X, 0, 1) == ";" or substr(X, 0, 1) == "#" then tnil
-     else if length(X) < 4 then tnil
-     else if substr(X, 2, 1) == "=" then
-             tent(hexVal(substr(X, 0, 1)) * 16 + hexVal(substr(X, 1, 1)),
-                  unescape(substr(X, 3, sd(length(X), 3))))
-          else tnil
-     fi fi fi fi .
+  eq parseTblLine("") = tnil .
+  ceq parseTblLine(X) = tnil if substr(X, 0, 1) == ";" .
+  ceq parseTblLine(X) = tnil if substr(X, 0, 1) == "#" .
+  ceq parseTblLine(X) =
+     tent(hexVal(substr(X, 0, 1)) * 16 + hexVal(substr(X, 1, 1)),
+          unescape(substr(X, 3, sd(length(X), 3))))
+     if length(X) >= 3 /\ isHexChar(substr(X, 0, 1)) /\
+        isHexChar(substr(X, 1, 1)) /\ substr(X, 2, 1) == "=" .
+  eq parseTblLine(X) = tnil [owise] .
 
   op lineOf : String -> String .                      *** текст до перевода строки
   eq lineOf(X) =

@@ -17,16 +17,30 @@ Maude (`STRING`, `CONVERSION`, `LIST`, `BOOL`, `NAT`).
 tests/run-tests.sh /path/to/maude
 #    либо: MAUDE=/path/to/maude tests/run-tests.sh
 
-# 2. Загрузить тулкит в интерактивной сессии Maude
+# 2. Загрузить patch/text тулкит в интерактивной сессии Maude
 cd maude
 MAUDE_LIB=. maude
 Maude> load gbc-patch.maude .
 Maude> reduce headerInfo(parseHex("00 11 22")) .
+
+# 3. Для decoder/CFG начните отдельный чистый процесс
+cd maude
+MAUDE_LIB=. maude
+Maude> load gbc-cfg.maude .
+Maude> reduce sm83DisasmRange(parseHex("00 c3 50 01"), 0, 256, 1, 4) .
 ```
 
 > **Важно про стек.** Maude по умолчанию имеет маленький лимит стека; на ROM
 > в десятки КБ возможен `Fatal error: stack overflow`. Перед запуском:
 > `ulimit -s unlimited`. Раннер делает это сам.
+
+### Новая bounded analysis layer
+
+Для SM83-декодирования, explicit-entry CFG, xrefs, CPU-to-file mapping и
+MBC1 snapshot semantics см. [`docs/sm83.md`](docs/sm83.md) и
+[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Анализ всегда
+ограничен явными seeds и диапазонами: линейный sample банка 2/3 не считается
+доказанным кодом, а глобальной эвристики code/data в toolkit нет.
 
 ---
 
@@ -36,32 +50,43 @@ Maude> reduce headerInfo(parseHex("00 11 22")) .
 gbc-toolkit/
 ├── README.md
 ├── maude/
-│   ├── gbc-core.maude     ядро: тип GBStr, hex, срезы, поиск подстрок
-│   ├── gbc-header.maude   заголовок картриджа 0x100–0x14F, MBC, checksums
-│   ├── gbc-banked.maude   банки ROM, карта памяти CPU, состояние MBC
-│   ├── gbc-text.maude     таблицы символов (.tbl), кодеки текста
-│   ├── gbc-romtext.maude  указатели, свободное место, скрипты вставки
-│   ├── gbc-bits.maude     биты, CRC32, LE/BE-числа, padTo, cmpStr
-│   ├── gbc-num.maude      VLN-числа форматов UPS/BPS (кодировка byuu)
-│   ├── gbc-patch.maude    diff ROM, IPS, UPS, BPS (создание/применение/разбор)
-│   ├── gbc-gfx.maude      тайлы 2bpp/4bpp, ASCII-арт, экран, палитры RGB555
-│   ├── gbc-music.maude    регистры APU, потоки событий, ноты, MIDI
-│   └── gbc-font.maude     растровые шрифты: BDF/PSF/raw, адаптация, тайлы, ROM
-├── data/
-│   └── fonts/             образцы шрифтов (BDF, PSF1, raw F16, мини-BDF для тестов)
-├── tests/
-│   ├── toolkit-tests.maude  376 проверок (reduce ... == true)
-│   └── run-tests.sh         прогон + подсчёт true/false/Warning
+│   ├── gbc-core.maude       GBStr, hex, slices and byte utilities
+│   ├── gbc-bits.maude       bit operations, CRC32 and endian readers
+│   ├── gbc-num.maude        UPS/BPS variable-length numbers
+│   ├── gbc-header.maude     cartridge header, MBC labels and checksums
+│   ├── gbc-banked.maude     ROM banks, CPU map and MBC primitives
+│   ├── gbc-text.maude       explicit `.tbl` tables and text codecs
+│   ├── gbc-romtext.maude    pointers, free-space and insertion helpers
+│   ├── gbc-patch.maude      IPS/UPS/BPS creation, parsing and application
+│   ├── gbc-gfx.maude        2bpp/4bpp tiles and palettes
+│   ├── gbc-gfx-dump.maude   bounded graphics dump/serialization helpers
+│   ├── gbc-gfx-profile.maude explicit graphics layouts and profiles
+│   ├── gbc-music.maude      APU events, notes and MIDI baseline
+│   ├── gbc-music-profile.maude explicit music-engine profiles
+│   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
+│   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
+│   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
+│   └── gbc-dump.maude       bounded token/command dump helpers
+├── data/fonts/              sample BDF, PSF and raw font inputs
+├── docs/                    architecture, workflows, CFG and ROM analysis notes
+└── tests/
+    ├── toolkit-tests.maude  534 legacy + 46 symbolic obligations; 1252 witnesses
+    ├── run-tests.sh         regression runner and warning/error checks
+    └── tetris-header.sh     independent external-ROM validation
 ```
 
-Граф зависимостей (файл сам подгружает предыдущие через `load`):
+The foundational load order is:
 
+```text
+gbc-core → gbc-bits / gbc-num → gbc-header → gbc-banked → gbc-sm83 → gbc-cfg
+                                              └→ optional text, graphics, music, font and patch profiles
 ```
-gbc-core → gbc-header → gbc-banked → gbc-text → gbc-romtext ─┬→ gbc-bits → gbc-num → gbc-patch
-                                                             ├→ gbc-gfx
-                                                             ├→ gbc-music
-                                                             └→ gbc-font (через gbc-bits и gbc-romtext)
-```
+
+The `load` statements inside the Maude files are the source of truth for
+imports. Start a fresh Maude process for each experiment; see
+[`docs/architecture.md`](docs/architecture.md) and
+[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md) for the full
+module map and reproducible loading examples.
 
 ---
 
@@ -795,24 +820,34 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 
 ## Статус
 
-* 376 проверок в `tests/toolkit-tests.maude` — все `true`, предупреждений 0.
-* Все 11 модулей загружаются без `Warning` (Maude 3.5.1):
-  `gbc-core`, `gbc-header`, `gbc-banked`, `gbc-text`, `gbc-romtext`,
-  `gbc-bits`, `gbc-num`, `gbc-patch`, `gbc-gfx`, `gbc-music`, `gbc-font`.
+* `tests/toolkit-tests.maude` содержит 534 бывших ground obligations и 46
+  дополнительных symbolic obligations; каждая проверяется `search` и
+  `vu-narrow`, всего 1252 proof witnesses. Warnings и fatal errors — 0 в
+  последней проверке Maude 3.5.1.
+* Базовые, банковые, текстовые, patch, graphics, music, font и SM83/CFG
+  модули загружаются в проверенном workflow без предупреждений.
+* Независимый `tests/tetris-header.sh` для внешнего Tetris DX ROM проходит все
+  24 header/full-image/2bpp reachability proof witnesses (12 with each
+  concrete `search` and `vu-narrow`).
+* SM83 base/CB decoder, explicit-entry bounded CFG, xrefs и bank-aware
+  fixed-window mapping реализованы; полная реализация CPU/MBC во времени и
+  глобальная code/data классификация намеренно не заявляются.
 * Сверено с настоящим Flips (IPS/UPS/BPS), `mido` (MIDI),
   PIL 13.0.0 (шрифты: BDF → тайлы 2bpp побитово).
-* Не реализовано (осознанно, вне объёма):
-  сжатие графики (LZ/VRAM-компрессия игр), дизассемблер процессора SM83,
-  чтение картриджей/эмуляция MBC во времени, полноценный парсер .gbs/.vgm,
-  многобайтовые терминаторы и MTE в `gbc-text`/`gbc-romtext` (см. «Известное
-  ограничение» в разделе 5г).
+* Не реализовано (осознанно, вне объёма): сжатие графики (LZ/VRAM-компрессия
+  игр), CPU emulator, автоматическое исполнение MBC transitions,
+  полноценный парсер .gbs/.vgm, многобайтовые терминаторы и MTE в
+  `gbc-text`/`gbc-romtext` (см. «Известное ограничение» в разделе 5г).
 
-### Предупреждение после аудита
+### Ограничения интерпретации
 
-Тулкит находится в процессе исправления. Не используйте автоматический поиск
-свободного места для записи без независимой разметки ROM: нулевые байты могут
-быть данными. Модели MBC, MIDI и проверка повреждённых патчей пока не прошли
-полной корректировки. Smoke-тест полного образа Tetris DX:
+Не используйте автоматический поиск свободного места для записи без
+независимой разметки ROM: нулевые байты могут быть данными. Профили текста,
+графики и музыки остаются явными и game-specific; наличие похожих байтовых
+паттернов само по себе не выбирает профиль. CFG требует explicit seeds и
+bounded ranges, а bank-2/3 linear sample не является доказанным кодом.
+
+Smoke-тест полного образа Tetris DX:
 `tests/tetris-header.sh /path/to/rom /path/to/maude` проверяет заголовок,
 размер/банки, обе контрольные суммы и выбранный 2bpp-блок. Игровые строки
 Tetris DX пока не декодированы: таблица символов/указателей не установлена;

@@ -1,0 +1,360 @@
+******************************************************************************
+***
+*** GBC TOOLKIT -- gbc-cfg.maude
+***
+*** Bank-aware static SM83 control-flow analysis.
+***
+*** The analyzer starts only from explicit entry points. It follows decoded
+*** relative/absolute branches, calls and RST vectors, maps CPU addresses to
+*** physical ROM offsets using the supplied bank, and records invalid or
+*** dynamic edges instead of guessing data/code globally.
+***
+******************************************************************************
+
+load gbc-sm83.maude .
+
+fmod GBC-CFG is
+  protecting GBC-SM83 .
+
+  sort SM83AddrResult SM83Edge SM83Edges SM83Entry SM83Entries SM83Seen
+       SM83Analysis SM83MbcEntry SM83MbcEntries .
+
+  op smAddrOk : Nat -> SM83AddrResult [ctor] .
+  op smAddrBad : -> SM83AddrResult [ctor] .
+
+  *** source physical offset, destination physical offset, destination CPU
+  *** address, window-bank context, edge kind. For fixed-window targets the
+  *** context bank is retained for later 0x4000–0x7fff edges; smEdgeBank
+  *** reports the actual mapped bank (0 for CPU addresses below 0x4000).
+  op smEdge : Nat Nat Nat Nat String -> SM83Edge [ctor] .
+  op smUnknownEdge : Nat String -> SM83Edge [ctor] .
+  op smInvalidEdge : Nat Nat String -> SM83Edge [ctor] .
+  subsort SM83Edge < SM83Edges .
+  op smEdgeNil : -> SM83Edges [ctor] .
+  op _smEdgeCat_ : SM83Edges SM83Edges -> SM83Edges
+                                  [ctor assoc id: smEdgeNil prec 43] .
+
+  op smEntry : Nat Nat Nat -> SM83Entry [ctor] .
+  *** physical offset, CPU address, mapped ROM bank
+  op smEntryNil : -> SM83Entries [ctor] .
+  op _smEntryCat_ : SM83Entries SM83Entries -> SM83Entries
+                                  [ctor assoc id: smEntryNil prec 43] .
+  subsort SM83Entry < SM83Entries .
+
+  op smSeenNil : -> SM83Seen [ctor] .
+  op smSeen : Nat Nat Nat SM83Seen -> SM83Seen [ctor] .
+
+  op smAnalysis : SM83Code SM83Edges SM83Seen -> SM83Analysis [ctor] .
+  op smAnalysisCode : SM83Analysis -> SM83Code .
+  op smAnalysisEdges : SM83Analysis -> SM83Edges .
+  op smAnalysisSeen : SM83Analysis -> SM83Seen .
+  eq smAnalysisCode(smAnalysis(Code, Edges, Seen)) = Code .
+  eq smAnalysisEdges(smAnalysis(Code, Edges, Seen)) = Edges .
+  eq smAnalysisSeen(smAnalysis(Code, Edges, Seen)) = Seen .
+
+  vars ROM Bytes : GBStr .
+  vars File Cpu Bank TargetCpu TargetBank TargetFile Limit Budget : Nat .
+  vars Source DestCpu DestBank Len Target RB RAMB EN : Nat .
+  vars Name Kind : String .
+  var Instr : SM83Instr .
+  var Spec : SM83Spec .
+  var Flow : SM83Flow .
+  var Style : SM83Operand .
+  var Result : SM83AddrResult .
+  var State : MBCState .
+  var Edges RestEdges : SM83Edges .
+  var Entry RestEntries Entries : SM83Entries .
+  var MbcEntries RestMbcEntries : SM83MbcEntries .
+  var Seen : SM83Seen .
+  var Code Rest : SM83Code .
+
+  *** ==================================================================
+  *** 1. CPU address -> physical ROM offset
+  *** ==================================================================
+  op sm83CpuToFile : GBStr Nat Nat -> SM83AddrResult .
+  *** ROM, CPU address, currently mapped bank
+  ceq sm83CpuToFile(ROM, Cpu, Bank) = smAddrOk(Cpu)
+     if Cpu < 16384 /\ Cpu < gbLen(ROM) .
+  ceq sm83CpuToFile(ROM, Cpu, Bank) =
+     smAddrOk(Bank * 16384 + sd(Cpu, 16384))
+     if Cpu >= 16384 /\ Cpu < 32768 /\
+        Bank * 16384 + sd(Cpu, 16384) < gbLen(ROM) .
+  eq sm83CpuToFile(ROM, Cpu, Bank) = smAddrBad [owise] .
+
+  op sm83AddrValue : SM83AddrResult -> Nat .
+  eq sm83AddrValue(smAddrOk(File)) = File .
+  eq sm83AddrValue(smAddrBad) = 0 .
+
+  *** An MBCState is an explicit mapping snapshot.  The CFG never guesses
+  *** a bank from bytes: callers choose the state at each seeded entry.
+  op sm83MbcBank : MBCState -> Nat .
+  eq sm83MbcBank(mbc(RB, RAMB, EN)) = RB .
+
+  op sm83MbcCpuToFile : GBStr Nat MBCState -> SM83AddrResult .
+  eq sm83MbcCpuToFile(ROM, Cpu, State) =
+     sm83CpuToFile(ROM, Cpu, sm83MbcBank(State)) .
+
+  op sm83MbcDecodeOne : GBStr Nat Nat MBCState -> SM83Instr .
+  eq sm83MbcDecodeOne(ROM, File, Cpu, State) =
+     sm83DecodeOne(ROM, File, Cpu, sm83MbcBank(State)) .
+
+  *** Explicit MBC snapshot entry.  This is intentionally separate from
+  *** smEntry so a caller can distinguish bank metadata from a live MBC
+  *** model and seed different bank states without hidden global state.
+  op smMbcEntry : Nat Nat MBCState -> SM83MbcEntry [ctor] .
+  op smMbcEntryNil : -> SM83MbcEntries [ctor] .
+  op _smMbcEntryCat_ : SM83MbcEntries SM83MbcEntries -> SM83MbcEntries
+                                  [ctor assoc id: smMbcEntryNil prec 43] .
+  subsort SM83MbcEntry < SM83MbcEntries .
+
+  op smMbcEntryFile : SM83MbcEntry -> Nat .
+  eq smMbcEntryFile(smMbcEntry(File, Cpu, State)) = File .
+  op smMbcEntryCpu : SM83MbcEntry -> Nat .
+  eq smMbcEntryCpu(smMbcEntry(File, Cpu, State)) = Cpu .
+  op smMbcEntryState : SM83MbcEntry -> MBCState .
+  eq smMbcEntryState(smMbcEntry(File, Cpu, State)) = State .
+
+  op smMbcEntriesToEntries : SM83MbcEntries -> SM83Entries .
+  eq smMbcEntriesToEntries(smMbcEntryNil) = smEntryNil .
+  eq smMbcEntriesToEntries(
+       smMbcEntry(File, Cpu, State) smMbcEntryCat RestMbcEntries) =
+     smEntry(File, Cpu, sm83MbcBank(State)) smEntryCat
+     smMbcEntriesToEntries(RestMbcEntries) .
+
+  op sm83MbcAnalyze : GBStr Nat Nat MBCState Nat -> SM83Analysis .
+  *** ROM, physical entry, CPU entry, explicit MBC snapshot, budget
+  eq sm83MbcAnalyze(ROM, File, Cpu, State, Budget) =
+     sm83Analyze(ROM, File, Cpu, sm83MbcBank(State), Budget) .
+
+  op sm83MbcAnalyzeEntries : GBStr SM83MbcEntries Nat -> SM83Analysis .
+  eq sm83MbcAnalyzeEntries(ROM, MbcEntries, Budget) =
+     sm83AnalyzeEntries(ROM, smMbcEntriesToEntries(MbcEntries), Budget) .
+
+  *** ==================================================================
+  *** 2. Successor edges for one decoded instruction
+  *** ==================================================================
+  op sm83InstrTargetCpu : SM83Instr -> Nat .
+  eq sm83InstrTargetCpu(smInstr(File, Cpu, Bank, Bytes,
+                               smSpec(Name, Len, Flow, smA16, Target))) =
+     rdLE16(Bytes, 1) .
+  eq sm83InstrTargetCpu(smInstr(File, Cpu, Bank, Bytes,
+                               smSpec(Name, Len, Flow, smR8, Target))) =
+     smRelTarget(at(Bytes, 1), Cpu, Len) .
+  eq sm83InstrTargetCpu(smInstr(File, Cpu, Bank, Bytes,
+                               smSpec(Name, Len, Flow, smRst, Target))) = Target .
+  eq sm83InstrTargetCpu(Instr) = 0 [owise] .
+
+  op sm83FallCpu : SM83Instr -> Nat .
+  eq sm83FallCpu(smInstr(File, Cpu, Bank, Bytes, Spec)) =
+     Cpu + gbLen(Bytes) .
+
+  op sm83TargetBank : Nat Nat -> Nat .
+  eq sm83TargetBank(Cpu, Bank) = if Cpu < 16384 then 0 else Bank fi .
+
+  op smEdgeBank : SM83Edge -> Nat .
+  eq smEdgeBank(smEdge(Source, File, Cpu, Bank, Kind)) =
+     sm83TargetBank(Cpu, Bank) .
+
+  op sm83EdgeTarget : GBStr SM83Instr Nat Nat String -> SM83Edges .
+  *** ROM, source instruction, target CPU, target bank, edge kind
+  eq sm83EdgeTarget(ROM,
+                    smInstr(File, Cpu, Bank, Bytes, Spec),
+                    TargetCpu, TargetBank, Kind) =
+     sm83EdgeTargetResult(File, ROM, TargetCpu, TargetBank,
+                          sm83CpuToFile(ROM, TargetCpu, TargetBank), Kind) .
+
+  op sm83EdgeTargetResult : Nat GBStr Nat Nat SM83AddrResult String
+                            -> SM83Edges .
+  eq sm83EdgeTargetResult(Source, ROM, Cpu, Bank, smAddrOk(File), Kind) =
+     smEdge(Source, File, Cpu, Bank, Kind) .
+  eq sm83EdgeTargetResult(Source, ROM, Cpu, Bank, smAddrBad, Kind) =
+     smInvalidEdge(Source, Cpu, Kind) .
+
+  op sm83EdgeFall : GBStr SM83Instr String -> SM83Edges .
+  eq sm83EdgeFall(ROM, smInstr(Source, Cpu, Bank, Bytes, Spec), Kind) =
+     sm83EdgeTarget(ROM,
+       smInstr(Source, Cpu, Bank, Bytes, Spec),
+       sm83FallCpu(smInstr(Source, Cpu, Bank, Bytes, Spec)), Bank, Kind) .
+
+  op sm83InstrEdges : GBStr SM83Instr -> SM83Edges .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smFall, Style, Target))) =
+     sm83EdgeFall(ROM, smInstr(Source, Cpu, Bank, Bytes,
+                               smSpec(Name, Len, smFall, Style, Target)),
+                  "fallthrough") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smBranch, Style, Target))) =
+     sm83EdgeTarget(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smBranch, Style, Target)),
+       sm83InstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+                                  smSpec(Name, Len, smBranch, Style, Target))),
+       Bank, "branch") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCondBranch, Style, Target))) =
+     sm83EdgeTarget(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondBranch, Style, Target)),
+       sm83InstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+                                  smSpec(Name, Len, smCondBranch, Style, Target))),
+       Bank, "branch-conditional") smEdgeCat
+     sm83EdgeFall(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondBranch, Style, Target)),
+       "fallthrough") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCall, Style, Target))) =
+     sm83EdgeTarget(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCall, Style, Target)),
+       sm83InstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+                                  smSpec(Name, Len, smCall, Style, Target))),
+       Bank, "call") smEdgeCat
+     sm83EdgeFall(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCall, Style, Target)), "fallthrough") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCondCall, Style, Target))) =
+     sm83EdgeTarget(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondCall, Style, Target)),
+       sm83InstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+                                  smSpec(Name, Len, smCondCall, Style, Target))),
+       Bank, "call-conditional") smEdgeCat
+     sm83EdgeFall(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondCall, Style, Target)), "fallthrough") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smRestart, smRst, Target))) =
+     sm83EdgeTarget(ROM,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smRestart, smRst, Target)), Target, 0,
+       "restart") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smDynamic, Style, Target))) =
+     smUnknownEdge(Source, "dynamic") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smIllegal, Style, Target))) =
+     smUnknownEdge(Source, "illegal") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smStop, Style, Target))) = smEdgeNil .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smReturn, Style, Target))) = smUnknownEdge(Source, "return") .
+  eq sm83InstrEdges(ROM,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCondReturn, Style, Target))) =
+     smUnknownEdge(Source, "return-conditional") .
+
+  *** ==================================================================
+  *** 3. Explicit-entry worklist and bounded reachable analysis
+  *** ==================================================================
+  op smSeenHas : Nat Nat Nat SM83Seen -> Bool .
+  eq smSeenHas(File, Cpu, Bank, smSeenNil) = false .
+  eq smSeenHas(File, Cpu, Bank, smSeen(File, Cpu, Bank, Seen)) = true .
+  eq smSeenHas(File, Cpu, Bank, smSeen(TargetFile, TargetCpu, TargetBank, Seen)) =
+     smSeenHas(File, Cpu, Bank, Seen) [owise] .
+
+  op smEdgesEntries : SM83Edges -> SM83Entries .
+  eq smEdgesEntries(smEdgeNil) = smEntryNil .
+  eq smEdgesEntries(smEdge(Source, File, Cpu, Bank, Kind) smEdgeCat RestEdges) =
+     smEntry(File, Cpu, Bank) smEntryCat smEdgesEntries(RestEdges) .
+  eq smEdgesEntries(smUnknownEdge(Source, Kind) smEdgeCat RestEdges) =
+     smEdgesEntries(RestEdges) .
+  eq smEdgesEntries(smInvalidEdge(Source, Cpu, Kind) smEdgeCat RestEdges) =
+     smEdgesEntries(RestEdges) .
+
+  op smCodeReverse : SM83Code SM83Code -> SM83Code .
+  eq smCodeReverse(smNil, Code) = Code .
+  eq smCodeReverse(smInstr(File, Cpu, Bank, Bytes, Spec) smcat Code, Rest) =
+     smCodeReverse(Code,
+       smInstr(File, Cpu, Bank, Bytes, Spec) smcat Rest) .
+
+  op smExplore : GBStr SM83Entries SM83Seen SM83Code SM83Edges Nat
+                -> SM83Analysis .
+  eq smExplore(ROM, smEntryNil, Seen, Code, Edges, Budget) =
+     smAnalysis(smCodeReverse(Code, smNil), Edges, Seen) .
+  eq smExplore(ROM, Entry smEntryCat RestEntries, Seen, Code, Edges, 0) =
+     smAnalysis(smCodeReverse(Code, smNil), Edges, Seen) .
+  eq smExplore(ROM, smEntry(File, Cpu, Bank) smEntryCat RestEntries,
+               Seen, Code, Edges, Budget) =
+     if File >= gbLen(ROM) or smSeenHas(File, Cpu, Bank, Seen) then
+       smExplore(ROM, RestEntries, Seen, Code, Edges, Budget)
+     else
+       smExplore(ROM,
+         smEdgesEntries(sm83InstrEdges(ROM,
+           sm83DecodeOne(ROM, File, Cpu, Bank))) smEntryCat RestEntries,
+         smSeen(File, Cpu, Bank, Seen),
+         sm83DecodeOne(ROM, File, Cpu, Bank) smcat Code,
+         sm83InstrEdges(ROM, sm83DecodeOne(ROM, File, Cpu, Bank))
+           smEdgeCat Edges,
+         sd(Budget, 1))
+     fi .
+
+  op sm83Analyze : GBStr Nat Nat Nat Nat -> SM83Analysis .
+  *** ROM, physical entry, CPU entry, mapped bank, instruction budget
+  eq sm83Analyze(ROM, File, Cpu, Bank, Budget) =
+     smExplore(ROM, smEntry(File, Cpu, Bank) smEntryCat smEntryNil,
+               smSeenNil, smNil, smEdgeNil, Budget) .
+
+  op sm83AnalyzeEntries : GBStr SM83Entries Nat -> SM83Analysis .
+  eq sm83AnalyzeEntries(ROM, Entries, Budget) =
+     smExplore(ROM, Entries, smSeenNil, smNil, smEdgeNil, Budget) .
+
+  *** Useful explicit seeds: reset entry and five interrupt vectors.
+  op sm83DefaultEntries : -> SM83Entries .
+  eq sm83DefaultEntries =
+     smEntry(256, 256, 0) smEntryCat
+     smEntry(64, 64, 0) smEntryCat
+     smEntry(72, 72, 0) smEntryCat
+     smEntry(80, 80, 0) smEntryCat
+     smEntry(88, 88, 0) smEntryCat
+     smEntry(96, 96, 0) smEntryCat smEntryNil .
+
+  *** ==================================================================
+  *** 4. Edge/xref text
+  *** ==================================================================
+  op smEdgeTsv : SM83Edges -> String .
+  eq smEdgeTsv(smEdgeNil) = "" .
+  eq smEdgeTsv(smEdge(Source, File, Cpu, Bank, Kind) smEdgeCat RestEdges) =
+     "0x" + hex8(Source) + char(9) + "0x" + hex8(File) + char(9) +
+     "0x" + hex4(Cpu) + char(9) + string(smEdgeBank(smEdge(Source, File, Cpu, Bank, Kind)), 10) +
+     char(9) + Kind + char(10) +
+     smEdgeTsv(RestEdges) .
+  eq smEdgeTsv(smUnknownEdge(Source, Kind) smEdgeCat RestEdges) =
+     "0x" + hex8(Source) + char(9) + "?" + char(9) + "?" + char(9) +
+     "?" + char(9) + Kind + char(10) + smEdgeTsv(RestEdges) .
+  eq smEdgeTsv(smInvalidEdge(Source, Cpu, Kind) smEdgeCat RestEdges) =
+     "0x" + hex8(Source) + char(9) + "INVALID" + char(9) +
+     "0x" + hex4(Cpu) + char(9) + "?" + char(9) + Kind + char(10) +
+     smEdgeTsv(RestEdges) .
+
+  op sm83XrefsTo : SM83Edges Nat -> SM83Edges .
+  eq sm83XrefsTo(smEdgeNil, TargetFile) = smEdgeNil .
+  ceq sm83XrefsTo(smEdge(Source, File, Cpu, Bank, Kind) smEdgeCat RestEdges,
+                  TargetFile) =
+     smEdge(Source, File, Cpu, Bank, Kind) smEdgeCat
+     sm83XrefsTo(RestEdges, TargetFile)
+     if File == TargetFile .
+  ceq sm83XrefsTo(smEdge(Source, File, Cpu, Bank, Kind) smEdgeCat RestEdges,
+                  TargetFile) = sm83XrefsTo(RestEdges, TargetFile)
+     if File =/= TargetFile .
+  eq sm83XrefsTo(smUnknownEdge(Source, Kind) smEdgeCat RestEdges,
+                 TargetFile) = sm83XrefsTo(RestEdges, TargetFile) .
+  eq sm83XrefsTo(smInvalidEdge(Source, Cpu, Kind) smEdgeCat RestEdges,
+                 TargetFile) = sm83XrefsTo(RestEdges, TargetFile) .
+
+  op sm83AnalysisTsv : SM83Analysis -> String .
+  eq sm83AnalysisTsv(smAnalysis(Code, Edges, Seen)) =
+     sm83CodeTsv(Code) + smEdgeTsv(Edges) .
+
+endfm

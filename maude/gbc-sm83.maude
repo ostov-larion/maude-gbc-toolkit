@@ -1,0 +1,483 @@
+******************************************************************************
+*** GBC TOOLKIT -- gbc-sm83.maude
+*** Базовый disassembler SM83: opcode metadata, CB-prefixed instructions,
+*** structured instructions and physical/CPU-address aware text output.
+***
+*** This module decodes instructions only. Reachability, bank-aware edges and
+*** xrefs live in gbc-cfg.maude; no global ROM byte heuristic is used.
+******************************************************************************
+
+load gbc-banked.maude .
+load gbc-bits.maude .
+
+fmod GBC-SM83 is
+  protecting GBC-BANKED .
+  protecting GBC-BITS .
+
+  sort SM83Flow SM83Operand SM83Spec SM83Instr SM83Code .
+  ops smFall smBranch smCondBranch smCall smCondCall smReturn smCondReturn
+      smRestart smStop smDynamic smIllegal : -> SM83Flow [ctor] .
+  ops smNone smD8 smD16 smA16 smR8 smS8 smA8 smStop8 smRst smCb
+      : -> SM83Operand [ctor] .
+
+  op smSpec : String Nat SM83Flow SM83Operand Nat -> SM83Spec [ctor] .
+  op smInstr : Nat Nat Nat GBStr SM83Spec -> SM83Instr [ctor] .
+  subsort SM83Instr < SM83Code .
+  op smNil : -> SM83Code [ctor] .
+  op _smcat_ : SM83Code SM83Code -> SM83Code [ctor assoc id: smNil prec 43] .
+
+  vars ROM Bytes : GBStr .
+  vars N M K L Len File Cpu Bank Opcode Offset Target Need Limit : Nat .
+  vars X Y Z Group Bit Reg Byte : Nat .
+  vars Name Text : String .
+  var Flow : SM83Flow .
+  var Style : SM83Operand .
+  var Spec : SM83Spec .
+  var Instr : SM83Instr .
+  var Code : SM83Code .
+
+  op smSpecName : SM83Spec -> String .
+  eq smSpecName(smSpec(Name, Len, Flow, Style, Target)) = Name .
+  op smSpecLength : SM83Spec -> Nat .
+  eq smSpecLength(smSpec(Name, Len, Flow, Style, Target)) = Len .
+  op smSpecFlow : SM83Spec -> SM83Flow .
+  eq smSpecFlow(smSpec(Name, Len, Flow, Style, Target)) = Flow .
+  op smSpecOperand : SM83Spec -> SM83Operand .
+  eq smSpecOperand(smSpec(Name, Len, Flow, Style, Target)) = Style .
+  op smSpecTarget : SM83Spec -> Nat .
+  eq smSpecTarget(smSpec(Name, Len, Flow, Style, Target)) = Target .
+
+  op smFlowName : SM83Flow -> String .
+  eq smFlowName(smFall) = "fallthrough" .
+  eq smFlowName(smBranch) = "branch" .
+  eq smFlowName(smCondBranch) = "branch-conditional" .
+  eq smFlowName(smCall) = "call" .
+  eq smFlowName(smCondCall) = "call-conditional" .
+  eq smFlowName(smReturn) = "return" .
+  eq smFlowName(smCondReturn) = "return-conditional" .
+  eq smFlowName(smRestart) = "restart" .
+  eq smFlowName(smStop) = "stop" .
+  eq smFlowName(smDynamic) = "dynamic" .
+  eq smFlowName(smIllegal) = "illegal" .
+
+  op smOperandName : SM83Operand -> String .
+  eq smOperandName(smNone) = "none" .
+  eq smOperandName(smD8) = "d8" .
+  eq smOperandName(smD16) = "d16" .
+  eq smOperandName(smA16) = "a16" .
+  eq smOperandName(smR8) = "r8" .
+  eq smOperandName(smS8) = "s8" .
+  eq smOperandName(smA8) = "a8" .
+  eq smOperandName(smStop8) = "stop8" .
+  eq smOperandName(smRst) = "rst" .
+  eq smOperandName(smCb) = "cb" .
+
+  *** Registers used by the generated CB decoder.
+  op smReg : Nat -> String .
+  eq smReg(0) = "B" .  eq smReg(1) = "C" .
+  eq smReg(2) = "D" .  eq smReg(3) = "E" .
+  eq smReg(4) = "H" .  eq smReg(5) = "L" .
+  eq smReg(6) = "(HL)" .  eq smReg(7) = "A" .
+  eq smReg(N) = "?" [owise] .
+
+  op smCbRotate : Nat -> String .
+  eq smCbRotate(0) = "RLC" .
+  eq smCbRotate(1) = "RRC" .
+  eq smCbRotate(2) = "RL" .
+  eq smCbRotate(3) = "RR" .
+  eq smCbRotate(4) = "SLA" .
+  eq smCbRotate(5) = "SRA" .
+  eq smCbRotate(6) = "SWAP" .
+  eq smCbRotate(7) = "SRL" .
+  eq smCbRotate(N) = "?" [owise] .
+
+  op smCbName : Nat Nat -> String .
+  eq smCbName(N, M) =
+     if N == 0 then smCbRotate((M quo 8) rem 8) + " " + smReg(M rem 8)
+     else if N == 1 then "BIT " + string((M quo 8) rem 8, 10) + "," + smReg(M rem 8)
+     else if N == 2 then "RES " + string((M quo 8) rem 8, 10) + "," + smReg(M rem 8)
+     else "SET " + string((M quo 8) rem 8, 10) + "," + smReg(M rem 8) fi fi fi .
+
+  op smCbSpec : Nat -> SM83Spec .
+  eq smCbSpec(N) = smSpec(smCbName(N quo 64, N), 2, smFall, smCb, 0) .
+
+  *** Base opcode table. Every byte has a deterministic spec; illegal bytes
+  *** remain visible instead of being silently interpreted as data.
+  op smSpecFor : Nat -> SM83Spec .
+  eq smSpecFor(0) = smSpec("NOP", 1, smFall, smNone, 0) .
+  eq smSpecFor(1) = smSpec("LD BC,d16", 3, smFall, smD16, 0) .
+  eq smSpecFor(2) = smSpec("LD (BC),A", 1, smFall, smNone, 0) .
+  eq smSpecFor(3) = smSpec("INC BC", 1, smFall, smNone, 0) .
+  eq smSpecFor(4) = smSpec("INC B", 1, smFall, smNone, 0) .
+  eq smSpecFor(5) = smSpec("DEC B", 1, smFall, smNone, 0) .
+  eq smSpecFor(6) = smSpec("LD B,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(7) = smSpec("RLCA", 1, smFall, smNone, 0) .
+  eq smSpecFor(8) = smSpec("LD (a16),SP", 3, smFall, smA16, 0) .
+  eq smSpecFor(9) = smSpec("ADD HL,BC", 1, smFall, smNone, 0) .
+  eq smSpecFor(10) = smSpec("LD A,(BC)", 1, smFall, smNone, 0) .
+  eq smSpecFor(11) = smSpec("DEC BC", 1, smFall, smNone, 0) .
+  eq smSpecFor(12) = smSpec("INC C", 1, smFall, smNone, 0) .
+  eq smSpecFor(13) = smSpec("DEC C", 1, smFall, smNone, 0) .
+  eq smSpecFor(14) = smSpec("LD C,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(15) = smSpec("RRCA", 1, smFall, smNone, 0) .
+  eq smSpecFor(16) = smSpec("STOP", 2, smStop, smStop8, 0) .
+  eq smSpecFor(17) = smSpec("LD DE,d16", 3, smFall, smD16, 0) .
+  eq smSpecFor(18) = smSpec("LD (DE),A", 1, smFall, smNone, 0) .
+  eq smSpecFor(19) = smSpec("INC DE", 1, smFall, smNone, 0) .
+  eq smSpecFor(20) = smSpec("INC D", 1, smFall, smNone, 0) .
+  eq smSpecFor(21) = smSpec("DEC D", 1, smFall, smNone, 0) .
+  eq smSpecFor(22) = smSpec("LD D,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(23) = smSpec("RLA", 1, smFall, smNone, 0) .
+  eq smSpecFor(24) = smSpec("JR r8", 2, smBranch, smR8, 0) .
+  eq smSpecFor(25) = smSpec("ADD HL,DE", 1, smFall, smNone, 0) .
+  eq smSpecFor(26) = smSpec("LD A,(DE)", 1, smFall, smNone, 0) .
+  eq smSpecFor(27) = smSpec("DEC DE", 1, smFall, smNone, 0) .
+  eq smSpecFor(28) = smSpec("INC E", 1, smFall, smNone, 0) .
+  eq smSpecFor(29) = smSpec("DEC E", 1, smFall, smNone, 0) .
+  eq smSpecFor(30) = smSpec("LD E,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(31) = smSpec("RRA", 1, smFall, smNone, 0) .
+  eq smSpecFor(32) = smSpec("JR NZ,r8", 2, smCondBranch, smR8, 0) .
+  eq smSpecFor(33) = smSpec("LD HL,d16", 3, smFall, smD16, 0) .
+  eq smSpecFor(34) = smSpec("LD (HL+),A", 1, smFall, smNone, 0) .
+  eq smSpecFor(35) = smSpec("INC HL", 1, smFall, smNone, 0) .
+  eq smSpecFor(36) = smSpec("INC H", 1, smFall, smNone, 0) .
+  eq smSpecFor(37) = smSpec("DEC H", 1, smFall, smNone, 0) .
+  eq smSpecFor(38) = smSpec("LD H,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(39) = smSpec("DAA", 1, smFall, smNone, 0) .
+  eq smSpecFor(40) = smSpec("JR Z,r8", 2, smCondBranch, smR8, 0) .
+  eq smSpecFor(41) = smSpec("ADD HL,HL", 1, smFall, smNone, 0) .
+  eq smSpecFor(42) = smSpec("LD A,(HL+)", 1, smFall, smNone, 0) .
+  eq smSpecFor(43) = smSpec("DEC HL", 1, smFall, smNone, 0) .
+  eq smSpecFor(44) = smSpec("INC L", 1, smFall, smNone, 0) .
+  eq smSpecFor(45) = smSpec("DEC L", 1, smFall, smNone, 0) .
+  eq smSpecFor(46) = smSpec("LD L,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(47) = smSpec("CPL", 1, smFall, smNone, 0) .
+  eq smSpecFor(48) = smSpec("JR NC,r8", 2, smCondBranch, smR8, 0) .
+  eq smSpecFor(49) = smSpec("LD SP,d16", 3, smFall, smD16, 0) .
+  eq smSpecFor(50) = smSpec("LD (HL-),A", 1, smFall, smNone, 0) .
+  eq smSpecFor(51) = smSpec("INC SP", 1, smFall, smNone, 0) .
+  eq smSpecFor(52) = smSpec("INC (HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(53) = smSpec("DEC (HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(54) = smSpec("LD (HL),d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(55) = smSpec("SCF", 1, smFall, smNone, 0) .
+  eq smSpecFor(56) = smSpec("JR C,r8", 2, smCondBranch, smR8, 0) .
+  eq smSpecFor(57) = smSpec("ADD HL,SP", 1, smFall, smNone, 0) .
+  eq smSpecFor(58) = smSpec("LD A,(HL-)", 1, smFall, smNone, 0) .
+  eq smSpecFor(59) = smSpec("DEC SP", 1, smFall, smNone, 0) .
+  eq smSpecFor(60) = smSpec("INC A", 1, smFall, smNone, 0) .
+  eq smSpecFor(61) = smSpec("DEC A", 1, smFall, smNone, 0) .
+  eq smSpecFor(62) = smSpec("LD A,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(63) = smSpec("CCF", 1, smFall, smNone, 0) .
+  eq smSpecFor(64) = smSpec("LD B,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(65) = smSpec("LD B,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(66) = smSpec("LD B,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(67) = smSpec("LD B,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(68) = smSpec("LD B,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(69) = smSpec("LD B,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(70) = smSpec("LD B,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(71) = smSpec("LD B,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(72) = smSpec("LD C,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(73) = smSpec("LD C,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(74) = smSpec("LD C,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(75) = smSpec("LD C,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(76) = smSpec("LD C,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(77) = smSpec("LD C,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(78) = smSpec("LD C,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(79) = smSpec("LD C,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(80) = smSpec("LD D,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(81) = smSpec("LD D,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(82) = smSpec("LD D,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(83) = smSpec("LD D,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(84) = smSpec("LD D,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(85) = smSpec("LD D,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(86) = smSpec("LD D,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(87) = smSpec("LD D,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(88) = smSpec("LD E,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(89) = smSpec("LD E,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(90) = smSpec("LD E,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(91) = smSpec("LD E,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(92) = smSpec("LD E,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(93) = smSpec("LD E,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(94) = smSpec("LD E,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(95) = smSpec("LD E,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(96) = smSpec("LD H,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(97) = smSpec("LD H,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(98) = smSpec("LD H,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(99) = smSpec("LD H,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(100) = smSpec("LD H,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(101) = smSpec("LD H,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(102) = smSpec("LD H,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(103) = smSpec("LD H,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(104) = smSpec("LD L,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(105) = smSpec("LD L,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(106) = smSpec("LD L,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(107) = smSpec("LD L,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(108) = smSpec("LD L,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(109) = smSpec("LD L,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(110) = smSpec("LD L,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(111) = smSpec("LD L,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(112) = smSpec("LD (HL),B", 1, smFall, smNone, 0) .
+  eq smSpecFor(113) = smSpec("LD (HL),C", 1, smFall, smNone, 0) .
+  eq smSpecFor(114) = smSpec("LD (HL),D", 1, smFall, smNone, 0) .
+  eq smSpecFor(115) = smSpec("LD (HL),E", 1, smFall, smNone, 0) .
+  eq smSpecFor(116) = smSpec("LD (HL),H", 1, smFall, smNone, 0) .
+  eq smSpecFor(117) = smSpec("LD (HL),L", 1, smFall, smNone, 0) .
+  eq smSpecFor(118) = smSpec("HALT", 1, smStop, smNone, 0) .
+  eq smSpecFor(119) = smSpec("LD (HL),A", 1, smFall, smNone, 0) .
+  eq smSpecFor(120) = smSpec("LD A,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(121) = smSpec("LD A,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(122) = smSpec("LD A,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(123) = smSpec("LD A,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(124) = smSpec("LD A,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(125) = smSpec("LD A,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(126) = smSpec("LD A,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(127) = smSpec("LD A,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(128) = smSpec("ADD A,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(129) = smSpec("ADD A,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(130) = smSpec("ADD A,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(131) = smSpec("ADD A,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(132) = smSpec("ADD A,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(133) = smSpec("ADD A,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(134) = smSpec("ADD A,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(135) = smSpec("ADD A,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(136) = smSpec("ADC A,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(137) = smSpec("ADC A,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(138) = smSpec("ADC A,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(139) = smSpec("ADC A,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(140) = smSpec("ADC A,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(141) = smSpec("ADC A,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(142) = smSpec("ADC A,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(143) = smSpec("ADC A,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(144) = smSpec("SUB B", 1, smFall, smNone, 0) .
+  eq smSpecFor(145) = smSpec("SUB C", 1, smFall, smNone, 0) .
+  eq smSpecFor(146) = smSpec("SUB D", 1, smFall, smNone, 0) .
+  eq smSpecFor(147) = smSpec("SUB E", 1, smFall, smNone, 0) .
+  eq smSpecFor(148) = smSpec("SUB H", 1, smFall, smNone, 0) .
+  eq smSpecFor(149) = smSpec("SUB L", 1, smFall, smNone, 0) .
+  eq smSpecFor(150) = smSpec("SUB (HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(151) = smSpec("SUB A", 1, smFall, smNone, 0) .
+  eq smSpecFor(152) = smSpec("SBC A,B", 1, smFall, smNone, 0) .
+  eq smSpecFor(153) = smSpec("SBC A,C", 1, smFall, smNone, 0) .
+  eq smSpecFor(154) = smSpec("SBC A,D", 1, smFall, smNone, 0) .
+  eq smSpecFor(155) = smSpec("SBC A,E", 1, smFall, smNone, 0) .
+  eq smSpecFor(156) = smSpec("SBC A,H", 1, smFall, smNone, 0) .
+  eq smSpecFor(157) = smSpec("SBC A,L", 1, smFall, smNone, 0) .
+  eq smSpecFor(158) = smSpec("SBC A,(HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(159) = smSpec("SBC A,A", 1, smFall, smNone, 0) .
+  eq smSpecFor(160) = smSpec("AND B", 1, smFall, smNone, 0) .
+  eq smSpecFor(161) = smSpec("AND C", 1, smFall, smNone, 0) .
+  eq smSpecFor(162) = smSpec("AND D", 1, smFall, smNone, 0) .
+  eq smSpecFor(163) = smSpec("AND E", 1, smFall, smNone, 0) .
+  eq smSpecFor(164) = smSpec("AND H", 1, smFall, smNone, 0) .
+  eq smSpecFor(165) = smSpec("AND L", 1, smFall, smNone, 0) .
+  eq smSpecFor(166) = smSpec("AND (HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(167) = smSpec("AND A", 1, smFall, smNone, 0) .
+  eq smSpecFor(168) = smSpec("XOR B", 1, smFall, smNone, 0) .
+  eq smSpecFor(169) = smSpec("XOR C", 1, smFall, smNone, 0) .
+  eq smSpecFor(170) = smSpec("XOR D", 1, smFall, smNone, 0) .
+  eq smSpecFor(171) = smSpec("XOR E", 1, smFall, smNone, 0) .
+  eq smSpecFor(172) = smSpec("XOR H", 1, smFall, smNone, 0) .
+  eq smSpecFor(173) = smSpec("XOR L", 1, smFall, smNone, 0) .
+  eq smSpecFor(174) = smSpec("XOR (HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(175) = smSpec("XOR A", 1, smFall, smNone, 0) .
+  eq smSpecFor(176) = smSpec("OR B", 1, smFall, smNone, 0) .
+  eq smSpecFor(177) = smSpec("OR C", 1, smFall, smNone, 0) .
+  eq smSpecFor(178) = smSpec("OR D", 1, smFall, smNone, 0) .
+  eq smSpecFor(179) = smSpec("OR E", 1, smFall, smNone, 0) .
+  eq smSpecFor(180) = smSpec("OR H", 1, smFall, smNone, 0) .
+  eq smSpecFor(181) = smSpec("OR L", 1, smFall, smNone, 0) .
+  eq smSpecFor(182) = smSpec("OR (HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(183) = smSpec("OR A", 1, smFall, smNone, 0) .
+  eq smSpecFor(184) = smSpec("CP B", 1, smFall, smNone, 0) .
+  eq smSpecFor(185) = smSpec("CP C", 1, smFall, smNone, 0) .
+  eq smSpecFor(186) = smSpec("CP D", 1, smFall, smNone, 0) .
+  eq smSpecFor(187) = smSpec("CP E", 1, smFall, smNone, 0) .
+  eq smSpecFor(188) = smSpec("CP H", 1, smFall, smNone, 0) .
+  eq smSpecFor(189) = smSpec("CP L", 1, smFall, smNone, 0) .
+  eq smSpecFor(190) = smSpec("CP (HL)", 1, smFall, smNone, 0) .
+  eq smSpecFor(191) = smSpec("CP A", 1, smFall, smNone, 0) .
+  eq smSpecFor(192) = smSpec("RET NZ", 1, smCondReturn, smNone, 0) .
+  eq smSpecFor(193) = smSpec("POP BC", 1, smFall, smNone, 0) .
+  eq smSpecFor(194) = smSpec("JP NZ,a16", 3, smCondBranch, smA16, 0) .
+  eq smSpecFor(195) = smSpec("JP a16", 3, smBranch, smA16, 0) .
+  eq smSpecFor(196) = smSpec("CALL NZ,a16", 3, smCondCall, smA16, 0) .
+  eq smSpecFor(197) = smSpec("PUSH BC", 1, smFall, smNone, 0) .
+  eq smSpecFor(198) = smSpec("ADD A,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(199) = smSpec("RST 00H", 1, smRestart, smRst, 0) .
+  eq smSpecFor(200) = smSpec("RET Z", 1, smCondReturn, smNone, 0) .
+  eq smSpecFor(201) = smSpec("RET", 1, smReturn, smNone, 0) .
+  eq smSpecFor(202) = smSpec("JP Z,a16", 3, smCondBranch, smA16, 0) .
+  eq smSpecFor(203) = smSpec("CB", 2, smDynamic, smCb, 0) .
+  eq smSpecFor(204) = smSpec("CALL Z,a16", 3, smCondCall, smA16, 0) .
+  eq smSpecFor(205) = smSpec("CALL a16", 3, smCall, smA16, 0) .
+  eq smSpecFor(206) = smSpec("ADC A,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(207) = smSpec("RST 08H", 1, smRestart, smRst, 8) .
+  eq smSpecFor(208) = smSpec("RET NC", 1, smCondReturn, smNone, 0) .
+  eq smSpecFor(209) = smSpec("POP DE", 1, smFall, smNone, 0) .
+  eq smSpecFor(210) = smSpec("JP NC,a16", 3, smCondBranch, smA16, 0) .
+  eq smSpecFor(211) = smSpec("ILLEGAL D3", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(212) = smSpec("CALL NC,a16", 3, smCondCall, smA16, 0) .
+  eq smSpecFor(213) = smSpec("PUSH DE", 1, smFall, smNone, 0) .
+  eq smSpecFor(214) = smSpec("SUB d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(215) = smSpec("RST 10H", 1, smRestart, smRst, 16) .
+  eq smSpecFor(216) = smSpec("RET C", 1, smCondReturn, smNone, 0) .
+  eq smSpecFor(217) = smSpec("RETI", 1, smReturn, smNone, 0) .
+  eq smSpecFor(218) = smSpec("JP C,a16", 3, smCondBranch, smA16, 0) .
+  eq smSpecFor(219) = smSpec("ILLEGAL DB", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(220) = smSpec("CALL C,a16", 3, smCondCall, smA16, 0) .
+  eq smSpecFor(221) = smSpec("ILLEGAL DD", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(222) = smSpec("SBC A,d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(223) = smSpec("RST 18H", 1, smRestart, smRst, 24) .
+  eq smSpecFor(224) = smSpec("LDH (a8),A", 2, smFall, smA8, 0) .
+  eq smSpecFor(225) = smSpec("POP HL", 1, smFall, smNone, 0) .
+  eq smSpecFor(226) = smSpec("LD (C),A", 1, smFall, smNone, 0) .
+  eq smSpecFor(227) = smSpec("ILLEGAL E3", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(228) = smSpec("ILLEGAL E4", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(229) = smSpec("PUSH HL", 1, smFall, smNone, 0) .
+  eq smSpecFor(230) = smSpec("AND d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(231) = smSpec("RST 20H", 1, smRestart, smRst, 32) .
+  eq smSpecFor(232) = smSpec("ADD SP,r8", 2, smFall, smS8, 0) .
+  eq smSpecFor(233) = smSpec("JP (HL)", 1, smDynamic, smNone, 0) .
+  eq smSpecFor(234) = smSpec("LD (a16),A", 3, smFall, smA16, 0) .
+  eq smSpecFor(235) = smSpec("ILLEGAL EB", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(236) = smSpec("ILLEGAL EC", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(237) = smSpec("ILLEGAL ED", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(238) = smSpec("XOR d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(239) = smSpec("RST 28H", 1, smRestart, smRst, 40) .
+  eq smSpecFor(240) = smSpec("LDH A,(a8)", 2, smFall, smA8, 0) .
+  eq smSpecFor(241) = smSpec("POP AF", 1, smFall, smNone, 0) .
+  eq smSpecFor(242) = smSpec("LD A,(C)", 1, smFall, smNone, 0) .
+  eq smSpecFor(243) = smSpec("DI", 1, smFall, smNone, 0) .
+  eq smSpecFor(244) = smSpec("ILLEGAL F4", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(245) = smSpec("PUSH AF", 1, smFall, smNone, 0) .
+  eq smSpecFor(246) = smSpec("OR d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(247) = smSpec("RST 30H", 1, smRestart, smRst, 48) .
+  eq smSpecFor(248) = smSpec("LD HL,SP+r8", 2, smFall, smS8, 0) .
+  eq smSpecFor(249) = smSpec("LD SP,HL", 1, smFall, smNone, 0) .
+  eq smSpecFor(250) = smSpec("LD A,(a16)", 3, smFall, smA16, 0) .
+  eq smSpecFor(251) = smSpec("EI", 1, smFall, smNone, 0) .
+  eq smSpecFor(252) = smSpec("ILLEGAL FC", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(253) = smSpec("ILLEGAL FD", 1, smIllegal, smNone, 0) .
+  eq smSpecFor(254) = smSpec("CP d8", 2, smFall, smD8, 0) .
+  eq smSpecFor(255) = smSpec("RST 38H", 1, smRestart, smRst, 56) .
+
+  op smSpecAt : GBStr Nat -> SM83Spec .
+  ceq smSpecAt(ROM, File) = smSpec("CB<missing>", 1, smIllegal, smNone, 0)
+     if at(ROM, File) == 203 /\ File + 1 >= gbLen(ROM) .
+  ceq smSpecAt(ROM, File) = smCbSpec(at(ROM, File + 1))
+     if at(ROM, File) == 203 /\ File + 1 < gbLen(ROM) .
+  eq smSpecAt(ROM, File) = smSpecFor(at(ROM, File)) [owise] .
+
+  op smSigned8 : Nat -> String .
+  eq smSigned8(N) = if N < 128 then "+" + string(N, 10)
+     else "-" + string(256 - N, 10) fi .
+
+  op smRelTarget : Nat Nat Nat -> Nat .
+  eq smRelTarget(Byte, Cpu, Len) =
+     if Byte < 128 then (Cpu + Len + Byte) rem 65536
+     else sd(Cpu + Len, 256 - Byte) rem 65536 fi .
+
+  op smOperandText : GBStr Nat SM83Spec -> String .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smNone, Target)) = "" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smD8, Target)) =
+     " {" + "0x" + hex(at(Bytes, 1)) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smD16, Target)) =
+     " {0x" + hex4(rdLE16(Bytes, 1)) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smA16, Target)) =
+     " {0x" + hex4(rdLE16(Bytes, 1)) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smA8, Target)) =
+     " {0xff00+0x" + hex(at(Bytes, 1)) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smStop8, Target)) =
+     " {0x" + hex(at(Bytes, 1)) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smR8, Target)) =
+     " {" + smSigned8(at(Bytes, 1)) + " -> 0x" +
+     hex4(smRelTarget(at(Bytes, 1), Cpu, Len)) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smS8, Target)) =
+     " {" + smSigned8(at(Bytes, 1)) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smRst, Target)) =
+     " {0x" + hex4(Target) + "}" .
+  eq smOperandText(Bytes, Cpu, smSpec(Name, Len, Flow, smCb, Target)) = "" .
+
+  op smInstrText : SM83Instr -> String .
+  eq smInstrText(smInstr(File, Cpu, Bank, Bytes, Spec)) =
+     "0x" + hex8(File) + char(9) + "0x" + hex4(Cpu) + char(9) +
+     "bank=" + string(Bank, 10) + char(9) + smSpecName(Spec) +
+     smOperandText(Bytes, Cpu, Spec) .
+  op smInstrTsv : SM83Instr -> String .
+  eq smInstrTsv(smInstr(File, Cpu, Bank, Bytes, Spec)) =
+     "0x" + hex8(File) + char(9) + "0x" + hex4(Cpu) + char(9) +
+     string(Bank, 10) + char(9) + dump(Bytes) + char(9) +
+     smSpecName(Spec) + smOperandText(Bytes, Cpu, Spec) + char(10) .
+
+  op smInstrLength : SM83Instr -> Nat .
+  eq smInstrLength(smInstr(File, Cpu, Bank, Bytes, Spec)) = gbLen(Bytes) .
+  op smInstrFile : SM83Instr -> Nat .
+  eq smInstrFile(smInstr(File, Cpu, Bank, Bytes, Spec)) = File .
+  op smInstrCpu : SM83Instr -> Nat .
+  eq smInstrCpu(smInstr(File, Cpu, Bank, Bytes, Spec)) = Cpu .
+  op smInstrBank : SM83Instr -> Nat .
+  eq smInstrBank(smInstr(File, Cpu, Bank, Bytes, Spec)) = Bank .
+  op smInstrBytes : SM83Instr -> GBStr .
+  eq smInstrBytes(smInstr(File, Cpu, Bank, Bytes, Spec)) = Bytes .
+  op smInstrSpec : SM83Instr -> SM83Spec .
+  eq smInstrSpec(smInstr(File, Cpu, Bank, Bytes, Spec)) = Spec .
+
+  op sm83DecodeOne : GBStr Nat Nat Nat -> SM83Instr .
+  eq sm83DecodeOne(ROM, File, Cpu, Bank) =
+     smInstr(File, Cpu, Bank, slice(ROM, File, smSpecLength(smSpecAt(ROM, File))),
+              smSpecAt(ROM, File)) .
+
+  op sm83DisasmGo : GBStr Nat Nat Nat Nat -> SM83Code .
+  eq sm83DisasmGo(ROM, File, Cpu, Bank, 0) = smNil .
+  ceq sm83DisasmGo(ROM, File, Cpu, Bank, N) = smNil
+     if File >= gbLen(ROM) .
+  ceq sm83DisasmGo(ROM, File, Cpu, Bank, N) =
+     sm83DecodeOne(ROM, File, Cpu, Bank) smcat
+     sm83DisasmGo(ROM, File + smSpecLength(smSpecAt(ROM, File)),
+                    (Cpu + smSpecLength(smSpecAt(ROM, File))) rem 65536,
+                    Bank, sd(N, 1))
+     if File < gbLen(ROM) /\ N > 0 .
+
+  op sm83Disasm : GBStr Nat Nat Nat Nat -> SM83Code .
+  *** ROM, physical start, CPU address, mapped bank, instruction count
+  eq sm83Disasm(ROM, File, Cpu, Bank, N) = sm83DisasmGo(ROM, File, Cpu, Bank, N) .
+
+  *** Byte-bounded deterministic disassembly. The final instruction in a
+  *** range may be physically truncated; its raw bytes are capped at the
+  *** requested range/ROM end while its spec keeps the encoded length.
+  op sm83RangeBytes : GBStr Nat Nat Nat -> GBStr .
+  eq sm83RangeBytes(ROM, File, Need, Limit) =
+     take(slice(ROM, File, Need), Limit) .
+
+  op sm83DisasmRangeGo : GBStr Nat Nat Nat Nat -> SM83Code .
+  eq sm83DisasmRangeGo(ROM, File, Cpu, Bank, 0) = smNil .
+  ceq sm83DisasmRangeGo(ROM, File, Cpu, Bank, Limit) = smNil
+     if File >= gbLen(ROM) .
+  ceq sm83DisasmRangeGo(ROM, File, Cpu, Bank, Limit) =
+     smInstr(File, Cpu, Bank,
+             sm83RangeBytes(ROM, File, smSpecLength(smSpecAt(ROM, File)), Limit),
+             smSpecAt(ROM, File))
+     if File < gbLen(ROM) /\
+        (smSpecLength(smSpecAt(ROM, File)) > Limit or
+         File + smSpecLength(smSpecAt(ROM, File)) > gbLen(ROM)) .
+  ceq sm83DisasmRangeGo(ROM, File, Cpu, Bank, Limit) =
+     sm83DecodeOne(ROM, File, Cpu, Bank) smcat
+     sm83DisasmRangeGo(ROM,
+        File + smSpecLength(smSpecAt(ROM, File)),
+        (Cpu + smSpecLength(smSpecAt(ROM, File))) rem 65536,
+        Bank, sd(Limit, smSpecLength(smSpecAt(ROM, File))))
+     if File < gbLen(ROM) /\
+        Limit >= smSpecLength(smSpecAt(ROM, File)) /\
+        File + smSpecLength(smSpecAt(ROM, File)) <= gbLen(ROM) .
+
+  op sm83DisasmRange : GBStr Nat Nat Nat Nat -> SM83Code .
+  *** ROM, physical start, CPU address, mapped bank, byte limit
+  eq sm83DisasmRange(ROM, File, Cpu, Bank, Limit) =
+     sm83DisasmRangeGo(ROM, File, Cpu, Bank, Limit) .
+
+  op sm83CodeTsv : SM83Code -> String .
+  eq sm83CodeTsv(smNil) = "" .
+  eq sm83CodeTsv(smInstr(File, Cpu, Bank, Bytes, Spec) smcat Code) =
+     smInstrTsv(smInstr(File, Cpu, Bank, Bytes, Spec)) + sm83CodeTsv(Code) .
+
+endfm
