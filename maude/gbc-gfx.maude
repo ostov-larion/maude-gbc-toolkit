@@ -1,0 +1,272 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-gfx.maude
+***
+***  Графика Game Boy / Game Boy Color: тайлы, экран, палитры.
+***
+***  2bpp-тайл (DMG и GBC, обычные спрайты): 16 байт = 8 пар байт:
+***      строка y: байт lo (младшие биты) и байт hi (старшие биты),
+***      номер цвета пикселя = bit(lo) + 2*bit(hi), пиксели 7..0 слева направо.
+***  4bpp-тайл (GBC, «спрайты с 4 цветами на канал»): 32 байта = два
+***      2bpp-плана подряд: сначала байты 0..15 (цвета 0..3), затем 16..31
+***      старшие биты цвета дают +4 и +8.
+***  Экран 160x144 пикселя = 20x18 тайлов по 8x8.
+***  Палитра: RGB555 (bgr555 внутри 16 бит: 5 бит на канал).
+***
+***  Арт выводится ASCII: 10 уровней для 4bpp и 4 уровня для 2bpp,
+***  для RGB -- имена ближайших цветов.
+***
+******************************************************************************
+
+load gbc-bits.maude .
+
+fmod GBC-GFX is
+  protecting GBC-BITS .
+
+  var  T : GBStr .
+  var  B : GBStr .
+  var  S : GBStr .
+  var  M : GBStr .
+  var  N : Nat .
+  var  X : Nat .
+  var  Y : Nat .
+  var  W : Nat .
+  var  H : Nat .
+  var  Off : Nat .
+  var  Tile : Nat .
+  var  K : Nat .
+  var  Col : Nat .
+  var  Row : Nat .
+  var  X2 : Nat .
+  var  Cnt : Nat .
+  var  Rows : Nat .
+  var  Pos : Nat .
+  var  Val : Nat .
+  var  R : Nat .
+  var  G : Nat .
+  var  Bl : Nat .
+  var  C : Nat .
+
+  *** ==================================================================
+  *** 1. Пиксели 2bpp
+  *** ==================================================================
+  *** Байт-пара строки y внутри 2bpp-плана: lo = T[2y], hi = T[2y+1].
+  op tile2RowLo : GBStr Nat -> Nat .
+  eq tile2RowLo(T, Y) = at(T, 2 * Y) .
+
+  op tile2RowHi : GBStr Nat -> Nat .
+  eq tile2RowHi(T, Y) = at(T, 2 * Y + 1) .
+
+  *** Пиксель (x, y) 2bpp-тайла. Биты читаются от старшего к младшему:
+  *** крайний левый пиксель -- бит 7.
+  op tile2Pixel : GBStr Nat Nat -> Nat .
+  eq tile2Pixel(T, X, Y) =
+     bits(at(T, 2 * Y), sd(7, X), 1) + 2 * bits(at(T, 2 * Y + 1), sd(7, X), 1) .
+
+  *** ==================================================================
+  *** 2. Пиксели 4bpp
+  *** ==================================================================
+  op tile4Pixel : GBStr Nat Nat -> Nat .
+  eq tile4Pixel(T, X, Y) =
+     tile2Pixel(T, X, Y) + 4 * tile2Pixel(slice(T, 16, 16), X, Y) .
+
+  *** Универсальный доступ: depth = 2 или 4 бита на пиксель.
+  op tilePixel : GBStr Nat Nat Nat -> Nat .            *** tile depth x y
+  eq tilePixel(T, 2, X, Y) = tile2Pixel(T, X, Y) .
+  eq tilePixel(T, 4, X, Y) = tile4Pixel(T, X, Y) .
+  eq tilePixel(T, N, X, Y) = 0 [owise] .
+
+  op tileSize : Nat -> Nat .                           *** байт на тайл
+  eq tileSize(2) = 16 .
+  eq tileSize(4) = 32 .
+  eq tileSize(N) = 0 [owise] .
+
+  *** Тайл с номером N внутри блока тайлов.
+  op getTile : GBStr Nat Nat -> GBStr .                *** данные depth N
+  eq getTile(B, N, K) = slice(B, K * tileSize(N), tileSize(N)) .
+
+  *** ==================================================================
+  *** 3. ASCII-арт тайла
+  *** ==================================================================
+  op glyph2 : Nat -> String .
+  eq glyph2(0) = "." .
+  eq glyph2(1) = "o" .
+  eq glyph2(2) = "O" .
+  eq glyph2(3) = "#" .
+  eq glyph2(N) = "?" [owise] .
+
+  *** 10 уровней для 4bpp: " .:-=+*#%@"
+  op glyph4 : Nat -> String .
+  eq glyph4(0) = "." .
+  eq glyph4(1) = ":" .
+  eq glyph4(2) = "-" .
+  eq glyph4(3) = "=" .
+  eq glyph4(4) = "+" .
+  eq glyph4(5) = "*" .
+  eq glyph4(6) = "#" .
+  eq glyph4(7) = "%" .
+  eq glyph4(N) = "@" [owise] .
+
+  op glyph : Nat Nat -> String .                       *** depth color
+  eq glyph(2, C) = glyph2(C) .
+  eq glyph(N, C) = glyph4(C) [owise] .
+
+  op tileRowArt : GBStr Nat Nat Nat -> String .        *** tile depth y x
+  eq tileRowArt(T, N, Y, X) =
+     if X >= 8 then ""
+     else glyph(N, tilePixel(T, N, X, Y)) + tileRowArt(T, N, Y, s(X))
+     fi .
+
+  op tileRowsArt : GBStr Nat Nat -> String .            *** tile depth y
+  eq tileRowsArt(T, N, 8) = "" .
+  eq tileRowsArt(T, N, Y) =
+     tileRowArt(T, N, Y, 0) + "\n" + tileRowsArt(T, N, s(Y)) [owise] .
+
+  *** Полный ASCII-арт тайла (8 строк по 8 символов + переводы строк).
+  op tileArt : GBStr Nat -> String .                   *** tile depth
+  eq tileArt(T, N) = tileRowsArt(T, N, 0) .
+
+  op tileArtFlat : GBStr Nat -> String .               *** одна строка через "/"
+  eq tileArtFlat(T, N) = flatRows(T, N, 0) .
+
+  op flatRows : GBStr Nat Nat -> String .
+  eq flatRows(T, N, Y) =
+     if Y >= 8 then ""
+     else tileRowArt(T, N, Y, 0) + (if s(Y) == 8 then "" else "/" fi) +
+          flatRows(T, N, s(Y))
+     fi .
+
+  *** ==================================================================
+  *** 4. Блок тайлов (несколько тайлов подряд)
+  *** ==================================================================
+  op tilesCount : GBStr Nat -> Nat .
+  eq tilesCount(B, N) = gbLen(B) quo tileSize(N) .
+
+  op tilesArtGo : GBStr Nat Nat Nat -> String .        *** data depth next last
+  eq tilesArtGo(B, N, K, Cnt) =
+     if K >= Cnt then ""
+     else "tile " + string(K, 10) + "\n" + tileArt(getTile(B, N, K), N) +
+          tilesArtGo(B, N, s(K), Cnt)
+     fi .
+
+  op tilesArt : GBStr Nat -> String .                  *** data depth
+  eq tilesArt(B, N) = tilesArtGo(B, N, 0, tilesCount(B, N)) .
+
+  *** ==================================================================
+  *** 5. Палитры RGB555 (GBC)
+  *** ==================================================================
+  *** 16-битное слово bgr555: биты 0..4 -- красный, 5..9 -- зелёный,
+  *** 10..14 -- синий, бит 15 не используется.
+  op rgb555 : Nat Nat Nat -> Nat .                     *** r g b (0..31)
+  eq rgb555(R, G, Bl) = (R rem 32) + (G rem 32) * 32 + (Bl rem 32) * 1024 .
+
+  op palR : Nat -> Nat .  eq palR(C) = C rem 32 .
+  op palG : Nat -> Nat .  eq palG(C) = (C quo 32) rem 32 .
+  op palB : Nat -> Nat .  eq palB(C) = (C quo 1024) rem 32 .
+
+  *** 8-битные каналы (старшие биты, младшие дополняются копией старших).
+  op widen5 : Nat -> Nat .
+  eq widen5(N) = (N rem 32) * 8 + (N rem 32) quo 4 .
+
+  op palR8 : Nat -> Nat .  eq palR8(C) = widen5(palR(C)) .
+  op palG8 : Nat -> Nat .  eq palG8(C) = widen5(palG(C)) .
+  op palB8 : Nat -> Nat .  eq palB8(C) = widen5(palB(C)) .
+
+  *** Цвет в #rrggbb.
+  op palHex : Nat -> String .
+  eq palHex(C) = "#" + hex(palR8(C)) + hex(palG8(C)) + hex(palB8(C)) .
+
+  *** Ближайшее имя цвета -- удобно для отчётов.
+  op palName : Nat -> String .
+  eq palName(C) =
+     if palR8(C) < 64 and palG8(C) < 64 and palB8(C) < 64 then "black"
+     else if palR8(C) > 191 and palG8(C) > 191 and palB8(C) > 191 then "white"
+     else if palR8(C) > 191 and palG8(C) < 96 and palB8(C) < 96 then "red"
+     else if palR8(C) < 96 and palG8(C) > 160 and palB8(C) < 96 then "green"
+     else if palR8(C) < 96 and palG8(C) < 96 and palB8(C) > 160 then "blue"
+     else if palR8(C) > 191 and palG8(C) > 160 and palB8(C) < 96 then "yellow"
+     else if palR8(C) < 96 and palG8(C) > 160 and palB8(C) > 160 then "cyan"
+     else if palR8(C) > 191 and palG8(C) < 96 and palB8(C) > 160 then "magenta"
+     else "gray"
+     fi fi fi fi fi fi fi fi .
+
+  *** Палитра: 4 (2bpp) или 8 (4bpp) 16-битных записей LE.
+  op palSize : Nat -> Nat .                            *** depth -> palette bytes
+  eq palSize(2) = 8 .
+  eq palSize(4) = 16 .
+  eq palSize(N) = 0 [owise] .
+
+  op palGet : GBStr Nat -> Nat .                       *** palette index
+  eq palGet(S, N) = rdLE16(S, 2 * N) .
+
+  op palSet : GBStr Nat Nat -> GBStr .                 *** palette index color
+  eq palSet(S, N, C) = replace(S, 2 * N, 2, le16(C)) .
+
+  op palHexes : GBStr Nat -> String .                  *** (palette, count)
+  eq palHexes(S, 0) = "" .
+  eq palHexes(S, N) =
+     palHex(palGet(S, 0)) + (if sd(N, 1) == 0 then "" else " " fi)
+     + palHexes(drop(S, 2), sd(N, 1)) .
+
+  op palNames : GBStr Nat -> String .
+  eq palNames(S, 0) = "" .
+  eq palNames(S, N) =
+     palName(palGet(S, 0)) + (if sd(N, 1) == 0 then "" else " " fi)
+     + palNames(drop(S, 2), sd(N, 1)) .
+
+  *** ==================================================================
+  *** 6. Экран: карта тайлов + арт
+  *** ==================================================================
+  *** tileMap -- последовательность номеров тайлов (по байту на тайл),
+  *** tiles   -- блок данных тайлов, columns -- ширина экрана в тайлах.
+  op tileInMap : GBStr Nat -> Nat .
+  eq tileInMap(M, N) = at(M, N) .
+
+  *** Строка y экрана из Col тайлов карты M.
+  op screenLine : GBStr GBStr Nat Nat Nat Nat Nat -> String .
+     *** tiles map depth col row y x
+  eq screenLine(T, M, N, Col, Row, Y, X) =
+     if X >= Col then ""
+     else tileRowArt(getTile(T, N, tileInMap(M, Row * Col + X)), N, Y, 0)
+          + screenLine(T, M, N, Col, Row, Y, s(X))
+     fi .
+
+  op screenArt : GBStr GBStr Nat Nat Nat -> String .   *** tiles map depth col rows
+  eq screenArt(T, M, N, Col, Rows) = screenArtGo(T, M, N, Col, 0, Rows) .
+
+  op screenArtGo : GBStr GBStr Nat Nat Nat Nat -> String .
+  eq screenArtGo(T, M, N, Col, Row, Rows) =
+     if Row >= Rows then ""
+     else screenLines(T, M, N, Col, Row, 0) +
+          screenArtGo(T, M, N, Col, s(Row), Rows)
+     fi .
+
+  op screenLines : GBStr GBStr Nat Nat Nat Nat -> String .
+     *** tiles map depth col row y
+  eq screenLines(T, M, N, Col, Row, 8) = "" .
+  eq screenLines(T, M, N, Col, Row, Y) =
+     screenLine(T, M, N, Col, Row, Y, 0) + "\n" +
+     screenLines(T, M, N, Col, Row, s(Y)) [owise] .
+
+  *** ==================================================================
+  *** 7. Запись тайла (правка графики)
+  *** ==================================================================
+  *** Установка одного бита в байте: pos 0..7, отсчёт от младшего бита.
+  op setBit : Nat Nat Nat -> Nat .                     *** byte pos val
+  eq setBit(N, Pos, 0) = (N rem pow2b(Pos)) + 2 * (N quo pow2b(Pos + 1)) * pow2b(Pos) .
+  eq setBit(N, Pos, 1) = setBit(N, Pos, 0) + pow2b(Pos) .
+
+  op t2Put : GBStr Nat Nat Nat -> GBStr .              *** tile byteIndex pos val
+  eq t2Put(T, K, Pos, Val) = replace(T, K, 1, p(setBit(at(T, K), Pos, Val))) .
+
+  op editPixel2 : GBStr Nat Nat Nat -> GBStr .         *** tile x y color
+  eq editPixel2(T, X, Y, C) =
+     t2Put(t2Put(T, 2 * Y, sd(7, X), C rem 2), 2 * Y + 1, sd(7, X), (C quo 2) rem 2) .
+
+  op editPixel : GBStr Nat Nat Nat Nat -> GBStr .      *** tile depth x y color
+  eq editPixel(T, 2, X, Y, C) = editPixel2(T, X, Y, C rem 4) .
+  eq editPixel(T, 4, X, Y, C) =
+     editPixel2(slice(T, 0, 16), X, Y, C rem 4) ∙
+     editPixel2(slice(T, 16, 16), X, Y, (C quo 4) rem 4) [owise] .
+
+endfm
