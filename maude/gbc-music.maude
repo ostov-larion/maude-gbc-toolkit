@@ -1,0 +1,353 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-music.maude
+***
+***  Музыка Game Boy: регистры звукового чипа (APU), «потоки» записей
+***  регистров, преобразование в нотную запись и стандартный MIDI-файл.
+***
+***  Карта регистров APU (0xFF10..0xFF3F):
+***    FF10 NR10 sweep        FF11 NR11 длина и рабочий цикл канала 1
+***    FF12 NR12 огибающая    FF13 NR13 частота (мл. байт)     FF14 NR14 триггер
+***    FF16..FF19              канал 2 (аналогично, без sweep)
+***    FF1A NR21/22/23/24      канал 3 (волновой), FF30..FF3F таблица волны
+***    FF20 NR41 длина канала 4, FF21 огибающая, FF22 шум, FF23 триггер
+***    FF24 NR50 общая громкость, FF25 NR51 панорама, FF26 NR52 вкл/выкл
+***
+***  Формат «потока APU» (простой журнал записи регистров):
+***    поток -- последовательность событий: тег, один байт, затем данные;
+***      0x01 смещ данные       -- запись в регистр 0xFF00+смещ, 3 байта;
+***      0x02 тики           -- задержка (2 байта LE, в 1/60 с);
+***      0x00                 -- конец потока.
+***
+***  Частота канала 1/2 из 11-битного значения f: 131072 / (2048 - f) Гц.
+***  Ноты: p(n) -- полутон от C-1 (A4 = 57); для 2-го канала частоты считаются
+***  по равномерной темперации от A4 = 440 Гц.
+***
+***  MIDI: файл типа 0, один трек, PPQ 24; одна 1/60 секунды даёт
+***  10 MIDI-тиков при темпе 150 BPM и PPQ 24.
+***  Собирается через be32/be16 из gbc-bits.maude.
+***
+******************************************************************************
+
+load gbc-bits.maude .
+
+fmod GBC-MUSIC is
+  protecting GBC-BITS .
+
+  var  S : GBStr .
+  var  N : Nat .
+  var  M : Nat .
+  var  K : Nat .
+  var  F : Nat .
+  var  G : Nat .
+  var  Lo : Nat .
+  var  Hi : Nat .
+  var  T : Nat .
+  var  Best : Nat .
+  var  BestD : Nat .
+  var  Step : Nat .
+  var  Ch : Nat .
+  var  U : Nat .
+  var  V : Nat .
+  var  Id : String .
+  var  Body : GBStr .
+  var  X : String .
+  var  P : String .
+  var  A : GBStr .
+  var  B : GBStr .
+  var  Cx : GBStr .
+
+  *** ==================================================================
+  *** 1. Регистры APU
+  *** ==================================================================
+  op NR10 : -> Nat .  eq NR10 = 65296 .   *** 0xFF10
+  op NR11 : -> Nat .  eq NR11 = 65297 .
+  op NR12 : -> Nat .  eq NR12 = 65298 .
+  op NR13 : -> Nat .  eq NR13 = 65299 .
+  op NR14 : -> Nat .  eq NR14 = 65300 .
+  op NR21 : -> Nat .  eq NR21 = 65302 .
+  op NR22 : -> Nat .  eq NR22 = 65303 .
+  op NR23 : -> Nat .  eq NR23 = 65304 .
+  op NR24 : -> Nat .  eq NR24 = 65305 .
+  op NR30 : -> Nat .  eq NR30 = 65306 .
+  op NR31 : -> Nat .  eq NR31 = 65307 .
+  op NR32 : -> Nat .  eq NR32 = 65308 .
+  op NR33 : -> Nat .  eq NR33 = 65309 .
+  op NR34 : -> Nat .  eq NR34 = 65310 .
+  op NR41 : -> Nat .  eq NR41 = 65312 .
+  op NR42 : -> Nat .  eq NR42 = 65313 .
+  op NR43 : -> Nat .  eq NR43 = 65314 .
+  op NR44 : -> Nat .  eq NR44 = 65315 .
+  op NR50 : -> Nat .  eq NR50 = 65316 .
+  op NR51 : -> Nat .  eq NR51 = 65317 .
+  op NR52 : -> Nat .  eq NR52 = 65318 .
+
+  op regName : Nat -> String .
+  eq regName(65296) = "NR10" .   eq regName(65297) = "NR11" .
+  eq regName(65298) = "NR12" .   eq regName(65299) = "NR13" .
+  eq regName(65300) = "NR14" .   eq regName(65302) = "NR21" .
+  eq regName(65303) = "NR22" .   eq regName(65304) = "NR23" .
+  eq regName(65305) = "NR24" .   eq regName(65306) = "NR30" .
+  eq regName(65307) = "NR31" .   eq regName(65308) = "NR32" .
+  eq regName(65309) = "NR33" .   eq regName(65310) = "NR34" .
+  eq regName(65312) = "NR41" .   eq regName(65313) = "NR42" .
+  eq regName(65314) = "NR43" .   eq regName(65315) = "NR44" .
+  eq regName(65316) = "NR50" .   eq regName(65317) = "NR51" .
+  eq regName(65318) = "NR52" .
+  eq regName(N) = "FF" + hex(N rem 256) [owise] .
+
+  *** ==================================================================
+  *** 2. Разбор потока событий
+  *** ==================================================================
+  *** Поток: 0x01 адрес данные | 0x02 тики(LE16) | 0x00 конец.
+  op evKind : Nat -> String .
+  eq evKind(0) = "END" .
+  eq evKind(1) = "WRITE" .
+  eq evKind(2) = "WAIT" .
+  eq evKind(N) = "BAD" [owise] .
+
+  op isStreamEnd : GBStr -> Bool .
+  eq isStreamEnd(S) = (gbLen(S) == 0) or (at(S, 0) == 0) .
+
+  *** Событие: (тип, адрес, значение/тики, остаток).
+  op evTag : GBStr -> Nat .
+  eq evTag(S) = at(S, 0) .
+
+  *** Адрес регистра хранится младшим байтом: реальный адрес = 0xFF00 + байт.
+  op evAddr : GBStr -> Nat .
+  eq evAddr(S) = 65280 + at(S, 1) .
+
+  op evData : GBStr -> Nat .
+  eq evData(S) = at(S, 2) .
+
+  op evRest : GBStr -> GBStr .
+  eq evRest(S) = drop(S, 3) .
+
+  *** События в текстовом виде: "WRITE NR13=40; WAIT 6; END".
+  op evtText : GBStr Nat -> String .                   *** поток n-й записи
+  eq evtText(S, N) =
+     if isStreamEnd(S) then "END"
+     else if evTag(S) == 1 then
+        "WRITE " + regName(evAddr(S)) + "=" + hex(evData(S)) + "; "
+        + evtText(evRest(S), s(N))
+     else if evTag(S) == 2 then
+        "WAIT " + string(rdLE16(S, 1), 10) + "; " + evtText(evRest(S), s(N))
+     else "BAD; " + evtText(evRest(S), s(N))
+     fi fi fi .
+
+  op streamText : GBStr -> String .
+  eq streamText(S) = evtText(S, 0) .
+
+  *** Число WAIT-событий и суммарное время потока (в 1/60 с).
+  op countWait : GBStr -> Nat .
+  eq countWait(S) =
+     if isStreamEnd(S) then 0
+     else if evTag(S) == 2 then 1 + countWait(evRest(S))
+     else countWait(evRest(S))
+     fi fi .
+
+  op totalTicks : GBStr -> Nat .
+  eq totalTicks(S) =
+     if isStreamEnd(S) then 0
+     else if evTag(S) == 2 then rdLE16(S, 1) + totalTicks(evRest(S))
+     else totalTicks(evRest(S))
+     fi fi .
+
+  *** ==================================================================
+  *** 3. Частоты и ноты
+  *** ==================================================================
+  *** Значение частоты каналов 1/2/3: 2048 - 131072/частота.
+  op freqToReg : Nat -> Nat .                           *** Гц -> 11 бит
+  eq freqToReg(F) = if F == 0 then 0 else 2048 - (131072 quo F) fi .
+
+  op regToFreq : Nat -> Nat .                           *** 11 бит -> Гц
+  eq regToFreq(F) = 131072 quo (2048 - F) .
+
+  *** Номер ноты (0 = C-1, 57 = A4) -> частота по равномерной темперации.
+  ***   freq = 440 * 2^((n-57)/12), считается через целочисленный корень.
+  *** Полутоновый шаг аппроксимируется множителем 1059/1000 (вверх)
+  *** и 1000/1059 (вниз); для справки этого достаточно.
+  op noteFreqUp : Nat Nat -> Nat .                      *** шаги Гц
+  eq noteFreqUp(0, F) = F .
+  eq noteFreqUp(s(K), F) = noteFreqUp(K, (F * 1059) quo 1000) .
+
+  op noteFreqDown : Nat Nat -> Nat .
+  eq noteFreqDown(0, F) = F .
+  eq noteFreqDown(s(K), F) = noteFreqDown(K, (F * 1000) quo 1059) .
+
+  op noteFreq : Nat -> Nat .                            *** нота -> Гц
+  eq noteFreq(N) =
+     if N >= 57 then noteFreqUp(sd(N, 57), 440)
+     else noteFreqDown(sd(57, N), 440)
+     fi .
+
+  op noteName : Nat -> String .
+  eq noteName(N) = noteLetter(N rem 12) + string(N quo 12, 10) .
+
+  op noteLetter : Nat -> String .
+  eq noteLetter(0) = "C" .   eq noteLetter(1) = "C#" .
+  eq noteLetter(2) = "D" .   eq noteLetter(3) = "D#" .
+  eq noteLetter(4) = "E" .   eq noteLetter(5) = "F" .
+  eq noteLetter(6) = "F#" .  eq noteLetter(7) = "G" .
+  eq noteLetter(8) = "G#" .  eq noteLetter(9) = "A" .
+  eq noteLetter(10) = "A#" . eq noteLetter(11) = "B" .
+  eq noteLetter(N) = "?" [owise] .
+
+  *** ==================================================================
+  *** 4. Из записей NR13/NR14 (канал 1) получить ноту
+  *** ==================================================================
+  *** Низкие 3 бита NR14 -- старшие биты значения частоты, бит 7 -- триггер.
+  op ch1Freq : Nat Nat -> Nat .                         *** nr13 nr14
+  eq ch1Freq(Lo, Hi) = Lo + (Hi rem 8) * 256 .
+
+  op ch1Trigger : Nat -> Bool .
+  eq ch1Trigger(Hi) = (Hi quo 128) >= 1 .
+
+  op ch1FreqOf : GBStr -> Nat .                         *** по потоку целиком
+  eq ch1FreqOf(S) = ch1FreqGo(S, 0, 0) .
+
+  op ch1FreqGo : GBStr Nat Nat -> Nat .                 *** поток lo hi
+  eq ch1FreqGo(S, Lo, Hi) =
+     if isStreamEnd(S) then ch1Freq(Lo, Hi)
+     else if evTag(S) == 1 and evAddr(S) == 65299 then ch1FreqGo(evRest(S), evData(S), Hi)
+     else if evTag(S) == 1 and evAddr(S) == 65300 then ch1Freq(Lo, evData(S))
+     else ch1FreqGo(evRest(S), Lo, Hi)
+     fi fi fi .
+
+  *** Ближайшая нота к частоте (в полутонах от C-1, поиск по 0..119).
+  op distFreq : Nat Nat -> Nat .
+  eq distFreq(F, G) = if F >= G then sd(F, G) else sd(G, F) fi .
+
+  op nearestNoteGo : Nat Nat Nat Nat -> Nat .           *** freq best bestDist n
+  eq nearestNoteGo(F, Best, BestD, N) =
+     (if N >= 120 then Best
+      else if distFreq(F, noteFreq(N)) < BestD
+           then nearestNoteGo(F, N, distFreq(F, noteFreq(N)), s(N))
+           else nearestNoteGo(F, Best, BestD, s(N))
+      fi fi) .
+
+  op nearestNote : Nat -> Nat .
+  eq nearestNote(F) = nearestNoteGo(F, 57, 1000000, 0) .
+
+  *** ==================================================================
+  *** 5. MIDI
+  *** ==================================================================
+  *** Переменная длина MIDI (обычная, 7 бит на байт, старший бит -- флаг
+  *** продолжения). Это НЕ VLN из gbc-num.maude.
+  op addCont : GBStr -> GBStr .                         *** бит 7 во все байты
+  eq addCont(eps) = eps .
+  eq addCont(p(K) ∙ S) = p(K + 128) ∙ addCont(S) .
+
+  op mvlq : Nat -> GBStr .
+  eq mvlq(N) =
+     if N < 128 then p(N)
+     else addCont(mvlq(N quo 128)) ∙ p(N rem 128)
+     fi .
+
+  op MIDI-TICK : -> Nat .  eq MIDI-TICK = 24 .          *** PPQ
+  op midiTicks : Nat -> Nat .                           *** 1/60 c -> тики
+  eq midiTicks(N) = N * 10 .
+
+  op midiHeader : Nat -> GBStr .                        *** число треков
+  eq midiHeader(N) =
+     gb("MThd") ∙ be32(6) ∙ be16(1) ∙ be16(N) ∙ be16(MIDI-TICK) .
+
+  *** События трека: строка нот длительностью в тиках.
+  *** noteEvent(нота, длительность): нажатие + пауза + отпускание.
+  op noteOn : Nat Nat -> GBStr .                        *** нота velocity
+  eq noteOn(N, V) = p(144) ∙ p(N) ∙ p(V) .
+
+  op noteOff : Nat Nat -> GBStr .
+  eq noteOff(N, V) = p(128) ∙ p(N) ∙ p(V) .
+
+  op tempoMeta : Nat -> GBStr .                         *** мкс на четверть
+  eq tempoMeta(U) = p(255) ∙ p(81) ∙ p(3) ∙ p((U quo 65536) rem 256)
+                    ∙ p((U quo 256) rem 256) ∙ p(U rem 256) .
+
+  op endOfTrack : -> GBStr .
+  eq endOfTrack = p(0) ∙ p(255) ∙ p(47) ∙ p(0) .
+
+  *** 150 BPM -> 400000 мкс на четверть.
+  op BPM150 : -> Nat .  eq BPM150 = 400000 .
+
+  op midiTrackBody : GBStr -> GBStr .
+  eq midiTrackBody(S) = midiJoin3(midiLead, noteGo(S, 0, 0, 0, 0), endOfTrack) .
+
+  op midiLead : -> GBStr .
+  eq midiLead = p(0) ∙ tempoMeta(BPM150) .
+
+  op midiJoin3 : GBStr GBStr GBStr -> GBStr .
+  eq midiJoin3(A, B, Cx) = A ∙ B ∙ Cx .
+
+
+  *** Разбор потока с состоянием канала 1. N -- длительность последней
+  *** паузы в 1/60 с, K -- число уже сыгранных нот, Lo и Hi -- байты
+  *** значения частоты. На триггере NR14 с битом 7 выдаётся нота,
+  *** ближайшая к частоте канала.
+  op noteGo : GBStr Nat Nat Nat Nat -> GBStr .          *** поток lo hi n noteIdx
+  eq noteGo(S, Lo, Hi, N, K) =
+     if isStreamEnd(S) then eps
+     else if evTag(S) == 2 then
+        mvlq(midiTicks(rdLE16(S, 1))) ∙ noteGo(evRest(S), Lo, Hi, rdLE16(S, 1), K)
+     else if evTag(S) == 1 and evAddr(S) == 65299 then
+        noteGo(evRest(S), evData(S), Hi, N, K)
+     else if evTag(S) == 1 and evAddr(S) == 65300 then
+        noteTrigger(evRest(S), Lo, evData(S), N, K)
+     else noteGo(evRest(S), Lo, Hi, N, K)
+     fi fi fi fi .
+
+  op noteTrigger : GBStr Nat Nat Nat Nat -> GBStr .     *** поток lo nr14 n k
+  eq noteTrigger(S, Lo, Hi, N, K) =
+     if ch1Trigger(Hi)
+     then noteOn(noteOfReg(Lo, Hi), 100) ∙ mvlq(midiTicks(8)) ∙
+          noteOff(noteOfReg(Lo, Hi), 0) ∙ noteGo(S, Lo, Hi, 0, s(K))
+     else noteGo(S, Lo, Hi, N, K)
+     fi .
+
+  op noteOfReg : Nat Nat -> Nat .                       *** lo nr14 -> нота
+  eq noteOfReg(Lo, Hi) = nearestNote(regToFreq(ch1Freq(Lo, Hi))) .
+
+  op midiChunk : String GBStr -> GBStr .
+  eq midiChunk(Id, Body) = gb(Id) ∙ be32(gbLen(Body)) ∙ Body .
+
+  op midiFile : GBStr -> GBStr .                        *** APU-поток -> MIDI
+  eq midiFile(S) = midiJoin3(midiHeader(1), midiChunk("MTrk", midiTrackBody(S)), eps) .
+
+  *** Тот же файл, но с явным списком нот: пары (нота, длительность-в-тиках).
+  op midiFromNotes : GBStr -> GBStr .                   *** нотный поток
+  eq midiFromNotes(S) = midiJoin3(midiHeader(1), midiChunk("MTrk", midiNotesBody(S)), eps) .
+
+  op midiNotesBody : GBStr -> GBStr .
+  eq midiNotesBody(S) = midiJoin3(midiLead, midiNotesGo(S), endOfTrack) .
+
+  op midiNotesGo : GBStr -> GBStr .                     *** пары (нота, тики)
+  eq midiNotesGo(S) =
+     if gbLen(S) < 2 then eps
+     else p(0) ∙ noteOn(at(S, 0), 100) ∙ mvlq(at(S, 1)) ∙ noteOff(at(S, 0), 0)
+          ∙ midiNotesGo(drop(S, 2))
+     fi .
+
+  *** ==================================================================
+  *** 6. Трекерный текст
+  *** ==================================================================
+  *** Строки вида:  "01 | C-4 | ..." -- номер канала, нота, тики.
+  op pad : String Nat String -> String .                *** строка ширина заполнитель
+  eq pad(X, N, P) =
+     if length(X) >= N then X
+     else pad(X + P, N, P)
+     fi .
+
+  op trackerLine : Nat Nat Nat -> String .              *** шаг канал нота
+  eq trackerLine(Step, Ch, N) =
+     pad(string(Step, 10), 4, " ") + "| ch" + string(Ch, 10) + " | "
+     + pad(noteName(N), 4, " ") + "| " + string(noteFreq(N), 10) + " Hz" .
+
+  op trackerNote : Nat Nat Nat -> String .              *** шаг нота тики
+  eq trackerNote(Step, N, T) =
+     pad(string(Step, 10), 4, " ") + "| " + pad(noteName(N), 4, " ")
+     + "| " + pad(string(T, 10), 4, " ") + "| " .
+
+  op trackerHeader : -> String .
+  eq trackerHeader = "step| note | tick | " .
+
+endfm
