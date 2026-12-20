@@ -1,0 +1,151 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-banked.maude
+***
+***  Банковый доступ к ROM: карта памяти CPU, переключение банков (MBC),
+***  чтение байтов/слов по адресам CPU, преобразование адрес <-> файловый
+***  сдвиг, сводка по банкам.
+***
+***  Карта адресов Game Boy / GBC (CPU 16-бит):
+***    0000-3FFF  ROM банк 0 (фиксированный)
+***    4000-7FFF  ROM банк N (переключаемый MBC; N = romBankNum)
+***    8000-9FFF  VRAM (16 KB, 2 банка в CGB)
+***    A000-BFFF  внешний RAM (при наличии)
+***    C000-CFFF  WRAM (4 KB)
+***    D000-DFFF  WRAM банк 1..7 (CGB)
+***    FE00-FE9F  OAM
+***    FF00-FF7F  I/O-регистры
+***    FF80-FFFE  HRAM
+***    FFFF       IE
+***
+******************************************************************************
+
+load gbc-header.maude .
+
+fmod GBC-BANKED is
+  protecting GBC-HEADER .
+
+  vars ROM : GBStr .
+  vars N K : Nat .
+  vars RB RAMB EN : Nat .
+
+  op BANK-SIZE : -> Nat .          eq BANK-SIZE = 16384 .   *** 0x4000
+
+  *** ------------------------------------------------------------------
+  *** Размеры
+  *** ------------------------------------------------------------------
+  op romBanks : GBStr -> Nat .
+  eq romBanks(ROM) = gbLen(ROM) quo BANK-SIZE .
+
+  op romSizeBytesActual : GBStr -> Nat .
+  eq romSizeBytesActual(ROM) = gbLen(ROM) .
+
+  *** ------------------------------------------------------------------
+  *** Банк целиком (16 KB). Банк вне диапазона -> eps.
+  *** ------------------------------------------------------------------
+  op bank : GBStr Nat -> GBStr .
+  eq bank(ROM, N) = slice(ROM, N * BANK-SIZE, BANK-SIZE) .
+
+  *** Сдвиг в файле, соответствующий (банк, смещение внутри банка).
+  op fileOffset : Nat Nat -> Nat .
+  eq fileOffset(N, K) = N * BANK-SIZE + K .
+
+  *** Банк по файловому сдвигу.
+  op bankOfOffset : Nat -> Nat .
+  eq bankOfOffset(N) = N quo BANK-SIZE .
+
+  *** ------------------------------------------------------------------
+  *** Чтение из банка
+  *** ------------------------------------------------------------------
+  *** Байт по файловому сдвигу (0, если вне ROM).
+  op byteAt : GBStr Nat -> Nat .
+  eq byteAt(ROM, N) = at(ROM, N) .
+
+  *** 16-битное слово little-endian из банка.
+  op wordLE : GBStr Nat -> Nat .             *** (ROM, file offset)
+  eq wordLE(ROM, N) = at(ROM, N) + 256 * at(ROM, N + 1) .
+
+  *** 16-битное слово big-endian.
+  op wordBE : GBStr Nat -> Nat .
+  eq wordBE(ROM, N) = 256 * at(ROM, N) + at(ROM, N + 1) .
+
+  *** 32-битное слово little-endian (например, указатель в банке).
+  op dwordLE : GBStr Nat -> Nat .
+  eq dwordLE(ROM, N) = at(ROM, N) + 256 * at(ROM, N + 1)
+                     + 65536 * at(ROM, N + 2) + 16777216 * at(ROM, N + 3) .
+
+  *** ------------------------------------------------------------------
+  *** Контроллер банков (MBC): состояние переключаемого банка
+  *** ------------------------------------------------------------------
+  sort MBCState .
+  op mbc : Nat Nat Nat -> MBCState [ctor] .      *** (romBank, ramBank, enabled)
+  var  M : MBCState .
+  *** enabled: 1 = RAM включена, 0 = выключена.
+
+  op initMBC : -> MBCState .
+  eq initMBC = mbc(1, 0, 1) .
+
+  *** Установить номер переключаемого банка (0 -> 1, как в MBC1/MBC3).
+  op mbcSetRomBank : MBCState Nat -> MBCState .
+  eq mbcSetRomBank(mbc(RB, RAMB, EN), N) =
+     mbc((if N == 0 then 1 else N fi), RAMB, EN) .
+
+  op mbcSetRamBank : MBCState Nat -> MBCState .
+  eq mbcSetRamBank(mbc(RB, RAMB, EN), N) = mbc(RB, N, EN) .
+
+  op mbcSetRamEnabled : MBCState Nat -> MBCState .
+  eq mbcSetRamEnabled(mbc(RB, RAMB, EN), N) = mbc(RB, RAMB, N) .
+
+  op mbcRomBank : MBCState -> Nat .
+  eq mbcRomBank(mbc(RB, RAMB, EN)) = RB .
+
+  op mbcRamBank : MBCState -> Nat .
+  eq mbcRamBank(mbc(RB, RAMB, EN)) = RAMB .
+
+  *** ------------------------------------------------------------------
+  *** Адресное пространство CPU -> файловый сдвиг
+  *** ------------------------------------------------------------------
+  *** romAt(ROM, addr, romBank) -- байт по адресу CPU addr (0..0x7FFF),
+  *** где romBank -- номер банка, подставленный в окно 0x4000-0x7FFF.
+  op romAt : GBStr Nat Nat -> Nat .
+  eq romAt(ROM, N, K) =
+     if N < 16384 then at(ROM, N)
+     else if N < 32768 then at(ROM, K * BANK-SIZE + (N - 16384))
+     else 0
+     fi fi .
+
+  op romAtMB : GBStr Nat MBCState -> Nat .
+  eq romAtMB(ROM, N, M) = romAt(ROM, N, mbcRomBank(M)) .
+
+  *** 16-битное слово по адресу CPU (little-endian, с учётом границы окна).
+  op romWordAt : GBStr Nat Nat -> Nat .
+  eq romWordAt(ROM, N, K) = romAt(ROM, N, K) + 256 * romAt(ROM, N + 1, K) .
+
+  *** ------------------------------------------------------------------
+  *** Диагностика
+  *** ------------------------------------------------------------------
+  *** Регион, в который попадает адрес CPU.
+  op region : Nat -> String .
+  eq region(N) =
+     if N < 16384 then "ROM0"
+     else if N < 32768 then "ROMX"
+     else if N < 40960 then "VRAM"
+     else if N < 49152 then "EXTRAM"
+     else if N < 53248 then "WRAM0"
+     else if N < 57344 then "WRAMX"
+     else if N < 65024 then "ECHO"
+     else if N < 65280 then "OAM"
+     else if N < 65344 then "UNUSABLE"
+     else if N < 65408 then "IO"
+     else if N < 65535 then "HRAM"
+     else "IE"
+     fi fi fi fi fi fi fi fi fi fi fi .
+
+  *** Краткая сводка по ROM: сколько банков, сколько байт.
+  op romInfo : GBStr -> String .
+  eq romInfo(ROM) =
+     "bytes=" + string(gbLen(ROM), 10) +
+     " banks=" + string(romBanks(ROM), 10) +
+     " smallestBankAvailable=" + string(if romBanks(ROM) > 0 then 1 else 0 fi, 10) .
+
+endfm

@@ -1,0 +1,194 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-core.maude
+***
+***  Ядро: представление байтовых строк (GBStr), конвертация
+***  String <-> bytes, hex-утилиты, базовые операции над срезами.
+***
+***  Соглашение: GBStr -- плоская конкатенация байтовых атомов p(N),
+***  0 <= N <= 255. Все функции определены на ground-термах и полностью
+***  вычислимы в equational logic (fmod).
+***
+***  ВАЖНО (соглашения Maude):
+***    * все переменные уравнений объявляются ДО первого использования;
+***    * from, in, let, else, sort, to -- зарезервированные слова;
+***    * вычитание Nat определено частично (только когда a >= b).
+***
+******************************************************************************
+
+fmod GBC-CORE is
+  protecting STRING .
+  protecting CONVERSION .
+  protecting BOOL .
+  protecting NAT .
+
+  *** ------------------------------------------------------------------
+  *** Тип байтовой строки
+  *** ------------------------------------------------------------------
+  sort GBStr .
+
+  op eps : -> GBStr [ctor] .                        *** пустая строка
+  op p : Nat -> GBStr [ctor] .                      *** один байт
+  op _∙_ : GBStr GBStr -> GBStr [ctor assoc id: eps prec 41] .
+
+  vars N M K : Nat .
+  vars S R : GBStr .
+  vars X P : String .
+  vars C D : Char .
+
+  *** ------------------------------------------------------------------
+  *** Длина, доступ к байту
+  *** ------------------------------------------------------------------
+  op gbLen : GBStr -> Nat .
+  eq gbLen(eps) = 0 .
+  eq gbLen(p(N) ∙ R) = 1 + gbLen(R) .
+
+  *** Байт с индексом i (0 = первый). Вне диапазона -> 0.
+  op at : GBStr Nat -> Nat .
+  eq at(eps, N) = 0 .
+  eq at(p(M), 0) = M .
+  eq at(p(M), s(N)) = 0 .
+  eq at(p(M) ∙ R, 0) = M .
+  eq at(p(M) ∙ R, s(N)) = at(R, N) .
+
+  *** ------------------------------------------------------------------
+  *** Конвертации
+  *** ------------------------------------------------------------------
+  *** Строковый литерал Maude -> байты (ASCII, 1 байт на символ).
+  op gb : String -> GBStr .
+  eq gb(X) = if length(X) == 0 then eps
+             else p(ascii(substr(X, 0, 1))) ∙ gb(substr(X, 1, length(X))) fi .
+
+  *** Байты -> строковый литерал (для печати; непечатаемые остаются как есть).
+  op str : GBStr -> String .
+  eq str(eps) = "" .
+  eq str(p(N) ∙ R) = char(N) + str(R) .
+
+  *** ------------------------------------------------------------------
+  *** Срезы
+  *** ------------------------------------------------------------------
+  *** slice(S, off, cnt) -- cnt байт, начиная с позиции off.
+  op slice : GBStr Nat Nat -> GBStr .
+  eq slice(eps, N, M) = eps .
+  eq slice(S, N, 0) = eps .
+  eq slice(p(K) ∙ R, 0, s(M)) = p(K) ∙ slice(R, 0, M) .
+  eq slice(p(K) ∙ R, s(N), s(M)) = slice(R, N, s(M)) .
+  eq slice(p(K) ∙ R, N, M) = eps [owise] .
+
+  *** Взять первые n байт / отбросить первые n байт.
+  op take : GBStr Nat -> GBStr .
+  eq take(S, N) = slice(S, 0, N) .
+
+  op drop : GBStr Nat -> GBStr .
+  eq drop(eps, N) = eps .
+  eq drop(S, 0) = S .
+  eq drop(p(K) ∙ R, s(N)) = drop(R, N) .
+  eq drop(p(K) ∙ R, N) = eps [owise] .
+
+  *** ------------------------------------------------------------------
+  *** Повтор, заполнение
+  *** ------------------------------------------------------------------
+  op gbRepeat : Nat Nat -> GBStr .                   *** (значение байта, кол-во)
+  eq gbRepeat(N, 0) = eps .
+  eq gbRepeat(N, s(M)) = p(N) ∙ gbRepeat(N, M) .
+
+  op zeros : Nat -> GBStr .
+  eq zeros(N) = gbRepeat(0, N) .
+
+  *** ------------------------------------------------------------------
+  *** Замена среза: replace(S, off, cnt, newbytes)
+  *** ------------------------------------------------------------------
+  op replace : GBStr Nat Nat GBStr -> GBStr .
+  eq replace(S, N, K, R) = take(S, N) ∙ R ∙ drop(S, N + K) .
+
+  *** ------------------------------------------------------------------
+  *** Hex-форматирование
+  *** ------------------------------------------------------------------
+  op hexDigit : Nat -> String .
+  eq hexDigit(N) = substr("0123456789abcdef", N rem 16, 1) .
+
+  op hex : Nat -> String .                           *** 2 hex-цифры (байт)
+  eq hex(N) = hexDigit((N quo 16) rem 16) + hexDigit(N rem 16) .
+
+  op hex4 : Nat -> String .                          *** 4 hex-цифры (16 бит)
+  eq hex4(N) = hex((N quo 256) rem 256) + hex(N rem 256) .
+
+  op hex8 : Nat -> String .                          *** 8 hex-цифр (32 бита)
+  eq hex8(N) = hex((N quo 16777216) rem 256)
+             + hex((N quo 65536) rem 256)
+             + hex((N quo 256) rem 256)
+             + hex(N rem 256) .
+
+  *** Дамп байтов в hex через пробел: "0a 1f ff".
+  op dump : GBStr -> String .
+  eq dump(eps) = "" .
+  eq dump(p(N)) = hex(N) .
+  eq dump(p(N) ∙ R) = hex(N) + " " + dump(R) .
+
+  *** ------------------------------------------------------------------
+  *** Разбор hex-строки: parseHex("0A 1F ff") и parseHex("0a1fff")
+  *** Пробелы, табы, переводы строк и ':' игнорируются; регистр любой.
+  *** ------------------------------------------------------------------
+  op hexVal : Char -> Nat .
+  eq hexVal(C) =
+     if C >= char(48) and C <= char(57) then ascii(C) - 48
+     else if C >= char(97) and C <= char(102) then ascii(C) - 87
+     else ascii(C) - 55
+     fi fi .
+
+  op isHexChar : Char -> Bool .
+  eq isHexChar(C) =
+     (C >= char(48) and C <= char(57)) or (C >= char(97) and C <= char(102))
+     or (C >= char(65) and C <= char(70)) .
+
+  op parseHexAux : String String -> GBStr .          *** (незакрытая полуцифра, хвост)
+  eq parseHexAux(P, X) =
+     if length(X) == 0 then eps
+     else if isHexChar(substr(X, 0, 1)) then
+            if length(P) == 0
+            then parseHexAux(substr(X, 0, 1), substr(X, 1, length(X)))
+            else p(hexVal(substr(P, 0, 1)) * 16 + hexVal(substr(X, 0, 1)))
+                 ∙ parseHexAux("", substr(X, 1, length(X)))
+            fi
+          else parseHexAux(P, substr(X, 1, length(X)))
+          fi
+     fi .
+
+  op parseHex : String -> GBStr .
+  eq parseHex(X) = parseHexAux("", X) .
+
+  *** ------------------------------------------------------------------
+  *** Сумма байтов, поиск подстроки
+  *** ------------------------------------------------------------------
+  op sumBytes : GBStr -> Nat .
+  eq sumBytes(eps) = 0 .
+  eq sumBytes(p(N) ∙ R) = N + sumBytes(R) .
+
+  op startsWith : GBStr GBStr -> Bool .
+  eq startsWith(S, eps) = true .
+  eq startsWith(eps, p(N) ∙ R) = false .
+  eq startsWith(p(M) ∙ S, p(N) ∙ R) = (M == N) and startsWith(S, R) .
+
+  *** Позиция первого вхождения образца R в S; кодирование результата:
+  ***   s(k) -- найдено со смещением k (0-based);
+  ***   0    -- не найдено.
+  op gbFindFrom : GBStr GBStr -> Nat .               *** (haystack, needle)
+  eq gbFindFrom(eps, R) = 0 .
+  eq gbFindFrom(p(M) ∙ S, R) =
+     if startsWith(p(M) ∙ S, R) then s(0)
+     else if gbFindFrom(S, R) == 0 then 0 else s(gbFindFrom(S, R)) fi fi .
+
+  *** Позиция вхождения или -1 (Int), удобно для печати.
+  op gbFind : GBStr GBStr -> Int .
+  eq gbFind(S, R) = if gbFindFrom(S, R) == 0 then -1 else gbFindFrom(S, R) - 1 fi .
+
+  *** ------------------------------------------------------------------
+  *** Сравнение и проверки
+  *** ------------------------------------------------------------------
+  op gbEq : GBStr GBStr -> Bool .
+  eq gbEq(S, R) = (S == R) .
+
+  op hexToNat : String -> Nat .                      *** 16-битное LE-слово
+  eq hexToNat(X) = at(parseHex(X), 0) + 256 * at(parseHex(X), 1) .
+
+endfm
