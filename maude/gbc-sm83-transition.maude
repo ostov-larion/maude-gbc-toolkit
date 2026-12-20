@@ -16,6 +16,7 @@ mod GBC-SM83-TRANSITION is
 
   vars Enable Low High Mode Address Value CpuAddress Count : Nat .
   vars A F B C D E H L PC SP IME Halted Stopped IE IF N Index : Nat .
+  vars Op X Y Z Group Bit Val Carry Result Tmp : Nat .
   vars Ext Vram Wram Oam Io Hram : GBStr .
   vars ROM RAM : GBStr .
   var Mem : SM83Memory .
@@ -235,6 +236,228 @@ mod GBC-SM83-TRANSITION is
   op smStackPop : GBStr Nat -> Nat .
   eq smStackPop(RAM, SP) = wordLE(RAM, SP) .
 
+  *** ------------------------------------------------------------------
+  *** Shared base/CB operand and ALU semantics
+  *** ------------------------------------------------------------------
+  op smFlagsByte : Nat Nat Nat Nat -> Nat .
+  eq smFlagsByte(Z, N, H, C) =
+     (Z rem 2) * 128 + (N rem 2) * 64
+     + (H rem 2) * 32 + (C rem 2) * 16 .
+
+  op smRead8 : SM83Regs GBStr Nat -> Nat .
+  eq smRead8(Regs, RAM, Index) =
+     if Index == 0 then smB(Regs)
+     else if Index == 1 then smC(Regs)
+     else if Index == 2 then smD(Regs)
+     else if Index == 3 then smE(Regs)
+     else if Index == 4 then smH(Regs)
+     else if Index == 5 then smL(Regs)
+     else if Index == 6 then at(RAM, smHL(Regs))
+     else smA(Regs) fi fi fi fi fi fi fi .
+
+  op smWrite8Reg : SM83Regs Nat Nat -> SM83Regs .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), Index, Value) =
+     if Index == 0 then smRegs(A, F, Value rem 256, C, D, E, H, L)
+     else if Index == 1 then smRegs(A, F, B, Value rem 256, D, E, H, L)
+     else if Index == 2 then smRegs(A, F, B, C, Value rem 256, E, H, L)
+     else if Index == 3 then smRegs(A, F, B, C, D, Value rem 256, H, L)
+     else if Index == 4 then smRegs(A, F, B, C, D, E, Value rem 256, L)
+     else if Index == 5 then smRegs(A, F, B, C, D, E, H, Value rem 256)
+     else if Index == 7 then smRegs(Value rem 256, F, B, C, D, E, H, L)
+     else smRegs(A, F, B, C, D, E, H, L) fi fi fi fi fi fi fi .
+
+  op smWrite8Ram : SM83Regs GBStr Nat Nat -> GBStr .
+  eq smWrite8Ram(Regs, RAM, Index, Value) =
+     if Index == 6 then replace(RAM, smHL(Regs), 1, p(Value rem 256))
+     else RAM fi .
+
+  op smLd8Regs : SM83Regs GBStr Nat -> SM83Regs .
+  eq smLd8Regs(Regs, RAM, Op) =
+     smWrite8Reg(Regs, (Op quo 8) rem 8,
+                 smRead8(Regs, RAM, Op rem 8)) .
+
+  op smLd8Ram : SM83Regs GBStr Nat -> GBStr .
+  eq smLd8Ram(Regs, RAM, Op) =
+     smWrite8Ram(Regs, RAM, (Op quo 8) rem 8,
+                  smRead8(Regs, RAM, Op rem 8)) .
+
+  op smAnd8 : Nat Nat -> Nat .
+  eq smAnd8(A, B) =
+     if A == 0 and B == 0 then 0
+     else (A rem 2) * (B rem 2) + 2 * smAnd8(A quo 2, B quo 2) fi .
+
+  op smOr8 : Nat Nat -> Nat .
+  eq smOr8(A, B) =
+     if A == 0 and B == 0 then 0
+     else if (A rem 2) + (B rem 2) > 0 then 1 else 0 fi
+          + 2 * smOr8(A quo 2, B quo 2) fi .
+
+  op smAluValue : Nat Nat Nat Nat -> Nat .
+  *** ALU group: 0 ADD, 1 ADC, 2 SUB, 3 SBC, 4 AND, 5 XOR,
+  *** 6 OR, 7 CP.  The fourth argument is the incoming carry.
+  eq smAluValue(0, A, B, C) = A + B + C .
+  eq smAluValue(1, A, B, C) = A + B + C .
+  eq smAluValue(2, A, B, C) =
+     if A >= B + C then sd(A, B + C) else sd(A + 256, B + C) fi .
+  eq smAluValue(3, A, B, C) =
+     if A >= B + C then sd(A, B + C) else sd(A + 256, B + C) fi .
+  eq smAluValue(4, A, B, C) = smAnd8(A, B) .
+  eq smAluValue(5, A, B, C) = xor8(A, B) .
+  eq smAluValue(6, A, B, C) = smOr8(A, B) .
+  eq smAluValue(7, A, B, C) =
+     if A >= B + C then sd(A, B + C) else sd(A + 256, B + C) fi .
+
+  op smAluFlags : Nat Nat Nat Nat Nat -> Nat .
+  eq smAluFlags(0, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 0,
+       if (A rem 16) + (B rem 16) + C >= 16 then 1 else 0 fi,
+       if A + B + C >= 256 then 1 else 0 fi) .
+  eq smAluFlags(1, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 0,
+       if (A rem 16) + (B rem 16) + C >= 16 then 1 else 0 fi,
+       if A + B + C >= 256 then 1 else 0 fi) .
+  eq smAluFlags(2, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 1,
+       if (A rem 16) < (B rem 16) + C then 1 else 0 fi,
+       if A < B + C then 1 else 0 fi) .
+  eq smAluFlags(3, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 1,
+       if (A rem 16) < (B rem 16) + C then 1 else 0 fi,
+       if A < B + C then 1 else 0 fi) .
+  eq smAluFlags(4, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 0, 1, 0) .
+  eq smAluFlags(5, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 0, 0, 0) .
+  eq smAluFlags(6, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 0, 0, 0) .
+  eq smAluFlags(7, A, B, C, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 1,
+       if (A rem 16) < (B rem 16) + C then 1 else 0 fi,
+       if A < B + C then 1 else 0 fi) .
+
+  op smAluRegs : SM83Regs GBStr Nat -> SM83Regs .
+  eq smAluRegs(Regs, RAM, Op) =
+     smAluRegsGo(Regs, RAM, (Op quo 8) rem 8, Op rem 8) .
+
+  op smAluRegsGo : SM83Regs GBStr Nat Nat -> SM83Regs .
+  eq smAluRegsGo(Regs, RAM, Group, Index) =
+     smAluRegsResult(Regs, Group,
+       smRead8(Regs, RAM, Index), smFlagC(smF(Regs))) .
+
+  op smAluRegsResult : SM83Regs Nat Nat Nat -> SM83Regs .
+  eq smAluRegsResult(Regs, Group, Value, Carry) =
+     smAluRegsResult2(Regs, Group, Value, Carry,
+       smAluValue(Group, smA(Regs), Value, Carry) rem 256) .
+
+  op smAluRegsResult2 : SM83Regs Nat Nat Nat Nat -> SM83Regs .
+  eq smAluRegsResult2(Regs, Group, Value, Carry, Result) =
+     if Group == 7
+     then smSetF(Regs, smAluFlags(Group, smA(Regs), Value, Carry, Result))
+     else smSetF(smSetA(Regs, Result),
+                 smAluFlags(Group, smA(Regs), Value, Carry, Result)) fi .
+
+  op smBaseRegs : SM83Regs GBStr Nat -> SM83Regs .
+  eq smBaseRegs(Regs, RAM, Op) =
+     if Op < 128 then smLd8Regs(Regs, RAM, Op)
+     else smAluRegs(Regs, RAM, Op) fi .
+
+  op smBaseRam : SM83Regs GBStr Nat -> GBStr .
+  eq smBaseRam(Regs, RAM, Op) =
+     if Op < 128 then smLd8Ram(Regs, RAM, Op) else RAM fi .
+
+  op smBaseSupported : Nat -> Bool .
+  eq smBaseSupported(Op) =
+     if Op >= 64 and Op <= 127
+     then if Op == 118 then false else true fi
+     else if Op >= 128 and Op <= 191 then true else false fi fi .
+
+  *** These opcodes already have dedicated rules below; all other legal
+  *** opcodes are kept distinct from the generic base/CB semantics.
+  op smSpecialOpcode : Nat -> Bool .
+  eq smSpecialOpcode(Op) =
+     (Op == 0 or Op == 16 or Op == 32 or Op == 40 or Op == 62
+      or Op == 118 or Op == 194 or Op == 195 or Op == 201
+      or Op == 202 or Op == 205 or Op == 217 or Op == 233
+      or Op == 234 or Op == 243 or Op == 251 or Op == 254) .
+
+  op smIsIllegal : Nat -> Bool .
+  eq smIsIllegal(Op) = smSpecFlow(smSpecFor(Op)) == smIllegal .
+
+  *** CB-prefixed operations.  The decoder's second byte is passed as Op.
+  op smCbRotateValue : Nat Nat Nat -> Nat .
+  eq smCbRotateValue(0, Val, Carry) =
+     (Val * 2) rem 256 + bitAt(Val, 7) .
+  eq smCbRotateValue(1, Val, Carry) =
+     (Val quo 2) + bitAt(Val, 0) * 128 .
+  eq smCbRotateValue(2, Val, Carry) =
+     (Val * 2 + Carry) rem 256 .
+  eq smCbRotateValue(3, Val, Carry) =
+     (Val quo 2) + Carry * 128 .
+  eq smCbRotateValue(4, Val, Carry) = (Val * 2) rem 256 .
+  eq smCbRotateValue(5, Val, Carry) = (Val quo 2) + (Val rem 2) * 128 .
+  eq smCbRotateValue(6, Val, Carry) = (Val rem 16) * 16 + Val quo 16 .
+  eq smCbRotateValue(7, Val, Carry) = Val quo 2 .
+
+  op smCbRotateCarry : Nat Nat -> Nat .
+  eq smCbRotateCarry(0, Val) = bitAt(Val, 7) .
+  eq smCbRotateCarry(1, Val) = bitAt(Val, 0) .
+  eq smCbRotateCarry(2, Val) = bitAt(Val, 7) .
+  eq smCbRotateCarry(3, Val) = bitAt(Val, 0) .
+  eq smCbRotateCarry(4, Val) = bitAt(Val, 7) .
+  eq smCbRotateCarry(5, Val) = bitAt(Val, 0) .
+  eq smCbRotateCarry(6, Val) = 0 .
+  eq smCbRotateCarry(7, Val) = bitAt(Val, 0) .
+
+  op smCbValue : SM83Regs GBStr Nat -> Nat .
+  eq smCbValue(Regs, RAM, Op) = smRead8(Regs, RAM, Op rem 8) .
+
+  op smCbNewValue : Nat Nat Nat Nat Nat -> Nat .
+  *** Group 0 rotate/shift, group 1 BIT, group 2 RES, group 3 SET.
+  eq smCbNewValue(0, Bit, Val, Carry, Result) =
+     smCbRotateValue(Bit, Val, Carry) .
+  eq smCbNewValue(1, Bit, Val, Carry, Result) = Val .
+  eq smCbNewValue(2, Bit, Val, Carry, Result) =
+     if bitAt(Val, Bit) == 1 then sd(Val, pow2b(Bit)) else Val fi .
+  eq smCbNewValue(3, Bit, Val, Carry, Result) =
+     if bitAt(Val, Bit) == 0 then Val + pow2b(Bit) else Val fi .
+
+  op smCbFlags : SM83Regs Nat Nat Nat Nat -> Nat .
+  eq smCbFlags(Regs, 0, Bit, Val, Result) =
+     smFlagsByte(if Result == 0 then 1 else 0 fi, 0, 0,
+                 smCbRotateCarry(Bit, Val)) .
+  eq smCbFlags(Regs, 1, Bit, Val, Result) =
+     smFlagsByte(if bitAt(Val, Bit) == 0 then 1 else 0 fi,
+                 0, 1, smFlagC(smF(Regs))) .
+  eq smCbFlags(Regs, Group, Bit, Val, Result) = smF(Regs) [owise] .
+
+  op smCbRegs : SM83Regs GBStr Nat -> SM83Regs .
+  eq smCbRegs(Regs, RAM, Op) =
+     smCbRegsGo(Regs, RAM, Op quo 64, (Op quo 8) rem 8, Op rem 8) .
+
+  op smCbRegsGo : SM83Regs GBStr Nat Nat Nat -> SM83Regs .
+  eq smCbRegsGo(Regs, RAM, Group, Bit, Index) =
+     smSetF(smWrite8Reg(Regs, Index,
+       smCbNewValue(Group, Bit, smCbValue(Regs, RAM, Index),
+                    if Group == 0 then smFlagC(smF(Regs)) else 0 fi,
+                    smCbValue(Regs, RAM, Index))),
+       smCbFlags(Regs, Group, Bit, smCbValue(Regs, RAM, Index),
+                 smCbNewValue(Group, Bit, smCbValue(Regs, RAM, Index),
+                   if Group == 0 then smFlagC(smF(Regs)) else 0 fi,
+                   smCbValue(Regs, RAM, Index)))) .
+
+  op smCbRam : SM83Regs GBStr Nat -> GBStr .
+  eq smCbRam(Regs, RAM, Op) =
+     if Op rem 8 == 6 and Op quo 64 =/= 1
+     then replace(RAM, smHL(Regs), 1,
+          p(smCbNewValue(Op quo 64, (Op quo 8) rem 8,
+            smCbValue(Regs, RAM, Op rem 8),
+            if Op quo 64 == 0 then smFlagC(smF(Regs)) else 0 fi,
+            smCbValue(Regs, RAM, Op rem 8))))
+     else RAM fi .
+
+  ops smExecBase smExecCB smUnsupportedOp smIllegalOp
+      smUnsupportedState smIllegalState : Nat -> SM83Phase [ctor] .
+
   ops smFetch smExec : -> SM83Phase [ctor] .
   op smExecOp : Nat -> SM83Phase [ctor] .
   op smExecCond : Nat Nat -> SM83Phase [ctor] .
@@ -265,8 +488,18 @@ mod GBC-SM83-TRANSITION is
      if smIME(CPU) == 1 and
         smInterruptPending(smIE(CPU), smIF(CPU)) < 5
      then smInterruptOp(smInterruptPending(smIE(CPU), smIF(CPU)))
-     else smFetchPhase(mbc1ReadRom(ROM, MBC, smPC(CPU)),
-                       smCpuRegs(CPU)) fi .
+     else smFetchDispatch(ROM, MBC, CPU,
+                          mbc1ReadRom(ROM, MBC, smPC(CPU))) fi .
+
+  op smFetchDispatch : GBStr MBC1State SM83Cpu Nat -> SM83Phase .
+  eq smFetchDispatch(ROM, MBC, CPU, 203) =
+     smExecCB(mbc1ReadRom(ROM, MBC, smPcNext(smPC(CPU), 1))) .
+  eq smFetchDispatch(ROM, MBC, CPU, Op) =
+     if smIsIllegal(Op) then smIllegalOp(Op)
+     else if smBaseSupported(Op) then smExecBase(Op)
+     else if smSpecialOpcode(Op) then
+       smFetchPhase(Op, smCpuRegs(CPU))
+     else smUnsupportedOp(Op) fi fi fi .
 
   op smMachineValid : SM83Machine -> Bool .
   eq smMachineValid(smMachine(ROM, MBC, CPU, Phase, RAM)) =
@@ -451,6 +684,44 @@ mod GBC-SM83-TRANSITION is
                       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)), RAM)
   [narrowing] .
 
+  rl [sm-base-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecBase(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smBaseRegs(Regs, RAM, Op),
+             IME, Halted, Stopped, IE, IF), smFetch,
+       smBaseRam(Regs, RAM, Op))
+  [narrowing] .
+
+  rl [sm-cb-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCB(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 2), SP, smCbRegs(Regs, RAM, Op),
+             IME, Halted, Stopped, IE, IF), smFetch,
+       smCbRam(Regs, RAM, Op))
+  [narrowing] .
+
+  rl [sm-unsupported-opcode] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smUnsupportedOp(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smUnsupportedState(Op), RAM)
+  [narrowing] .
+
+  rl [sm-illegal-opcode] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smIllegalOp(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smIllegalState(Op), RAM)
+  [narrowing] .
+
   rl [sm-nop] :
      smMachine(ROM, MBC,
        smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(0), RAM)
@@ -577,6 +848,15 @@ mod GBC-SM83-TRANSITION is
   => smMachine(ROM, MBC,
        smCpu(smStackPop(RAM, SP), (SP + 2) rem 65536, Regs,
              IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  *** RETI pops the return address and re-enables IME.
+  rl [sm-reti] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(217), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smStackPop(RAM, SP), (SP + 2) rem 65536, Regs,
+             1, 0, Stopped, IE, IF), smFetch, RAM)
   [narrowing] .
 
   *** JP (HL).

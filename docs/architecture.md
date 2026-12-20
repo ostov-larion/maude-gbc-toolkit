@@ -43,6 +43,7 @@ an absent byte.
 | `gbc-header.maude` | cartridge header, platform, ROM/RAM sizes, checksums, MBC labels |
 | `gbc-banked.maude` | 16 KiB banks, physical offsets, CPU ROM windows, `MBCState` |
 | `gbc-cfg.maude` | SM83 edges, explicit-entry CFG, xrefs, MBC snapshots |
+| `gbc-sm83-transition.maude` | bounded `mod`/`rl` CPU/MBC1 transition semantics |
 
 The ROM map used by the CFG is:
 
@@ -88,6 +89,12 @@ resembles a note, pointer, or compressed stream does not select a profile.
 `gbc-cfg.maude` is a separate layer so linear decoding does not imply
 reachability. CFG analysis starts from caller-supplied entries and a budget.
 
+`gbc-sm83-transition.maude` is a third, system-level layer. It imports the CFG
+metadata but owns an explicit abstract machine state and rewrite rules for a
+bounded subset of CPU/MBC1 behavior. It is useful for proof fixtures about
+fetch, selected execution, flags, stack, interrupts, and bank effects; it does
+not turn the CFG into a complete emulator.
+
 ## 3. Address and bank vocabulary
 
 Use these terms consistently:
@@ -112,9 +119,18 @@ Most repository modules are `fmod` modules. Their equations define total or
 bounded computations and are tested with `reduce`; these reductions are useful
 for checking decoder, mapping, and normalization lemmas.
 
-A system-level CPU/MBC transition theory is not part of the current flat-ROM
-CFG. The CFG deliberately remains a bounded functional computation over
-explicit entries and bank snapshots.
+The transition module is intentionally different: it uses a `mod` with
+`rl`/`crl` rules and supports `search`/`vu-narrow` over `smMachine(ROM, MBC,
+CPU, Phase, RAM)`. Its current surface includes MBC1 mode/register algebra,
+interrupt fields, stack helpers, selected dedicated instructions, generic
+`LD`/ALU ranges, CB rotate/shift/`BIT`/`RES`/`SET`, and explicit
+unsupported/illegal phases. Base instructions advance abstractly by one byte
+and CB instructions by two bytes.
+
+The transition module and flat-ROM CFG remain separate abstractions. A CFG
+edge carries physical/CPU/bank provenance but no register values; a transition
+witness carries register/phase state but is limited to the implemented rules
+and fixture bound.
 
 ## 5. Safety boundaries
 
@@ -122,21 +138,27 @@ The toolkit deliberately does not provide:
 
 - universal engine auto-detection;
 - global code/data heuristics;
-- implicit MBC bank tracking through arbitrary writes;
-- a CPU emulator;
+- complete implicit MBC bank tracking through arbitrary writes;
+- a cycle-accurate CPU/GBC emulator;
+- complete SM83 rewrite execution;
+- scalable full-ROM reachability or indirect value analysis;
 - a claim that every linear disassembly range is code.
 
-If a future profile knows that a particular address write changes an MBC bank,
-that behavior belongs in an explicit profile or transition-system module and
-must preserve the physical/CPU/bank provenance in its output.
+The bounded transition module does provide an explicit MBC1 snapshot and
+selected CPU-write behavior, but it is not complete dynamic MBC1 execution.
+Any future profile or transition rule that changes a bank must preserve the
+physical/CPU/bank provenance in its output.
 
 ## 6. Test conventions
 
-`tests/toolkit-tests.maude` is the proof suite for the current obligations.
-Each former ground assertion is a pair of proof queries: concrete BFS
-`search` and direct term-to-term `vu-narrow`. Additional symbolic
+`tests/toolkit-tests.maude` is the functional proof suite for the current
+obligations. Each former ground assertion is a pair of proof queries:
+concrete BFS `search` and direct term-to-term `vu-narrow`. Additional symbolic
 projection/branch obligations cover variable-bearing invariants. The runner
-currently executes 626 queries in each mode. `tests/run-tests.sh` rejects:
+currently executes 626 queries in each mode. The transition proof suite adds
+32 `search` and 31 `vu-narrow` bounded system-level obligations, and the
+counterexample suite adds three expected no-solution checks. `tests/run-tests.sh`
+rejects:
 
 - missing proof witnesses;
 - no-solution obligations;

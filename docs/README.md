@@ -8,20 +8,25 @@ below define the analysis model and the reproducible workflows.
 
 1. [Architecture and module map](architecture.md)
 2. [SM83 disassembler and bank-aware CFG](sm83.md)
-3. [Raw-ROM analysis workflow](rom-analysis-workflow.md)
-4. [Tetris DX initial triage](tetris-dx-initial-analysis.md)
-5. [Music profile research](gbc-music-profile-research.md)
+3. [Bounded SM83/MBC1 transition model](transition-model.md)
+4. [Raw-ROM analysis workflow](rom-analysis-workflow.md)
+5. [Tetris DX initial triage](tetris-dx-initial-analysis.md)
+6. [Music profile research](gbc-music-profile-research.md)
+7. [TODO and coverage ledger](../TODO.md)
 
 ## Scope and terminology
 
-The toolkit has two deliberately different formal layers:
+The toolkit has three deliberately different formal layers:
 
 - **Functional specifications** in `fmod` modules compute deterministic values
   with equations. They define decoder, mapping, and normalization lemmas that
   can be checked by `reduce`.
 - **Explicit analysis records** preserve the assumptions of a bounded probe:
-  physical offset, CPU address, bank context, seed and budget. A future formal
-  transition model is outside the scope of the current ROM toolkit.
+  physical offset, CPU address, bank context, seed and budget.
+- **Bounded transition rules** in `gbc-sm83-transition.maude` rewrite an
+  explicit abstract CPU/MBC1 state for selected instructions and proof
+  fixtures. This layer is partial and is not a complete emulator or a
+  replacement for the decoder/CFG.
 
 A ROM offset is always a physical file offset. A CPU address in
 `0x4000–0x7fff` is incomplete without the mapped-bank context. The toolkit
@@ -39,9 +44,15 @@ tests/run-tests.sh /home/user/maude-bin/maude
   /home/user/maude-bin/maude
 ```
 
-The first command runs the repository regression suite. The second is an
-independent full-image/header probe for the attached Tetris DX image; the ROM
-is intentionally not stored in the repository.
+The first command runs the repository regression suite, including the
+functional suite, bounded transition proofs, and expected counterexamples. The
+second is an independent full-image/header probe for the attached Tetris DX
+image; the ROM is intentionally not stored in the repository.
+
+The current transition snapshot is 32 concrete `search` plus 31
+`vu-narrow` obligations. See [`transition-model.md`](transition-model.md) for
+its state and opcode boundary, and [`../TODO.md`](../TODO.md) for the nine
+capability gaps tracked by the project.
 
 ## Documentation rules
 

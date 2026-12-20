@@ -2,8 +2,10 @@
 
 Тулкит для работы с **Game Boy Color ROM** (переводы, ромхаки) в виде
 исполняемых формальных модулей на языке **Maude** (rewriting logic).
-Всё написано в equational-подмножестве (`fmod`), поэтому каждая функция
-полностью вычислима: `reduce` даёт нормальную форму.
+Большая часть функциональности написана в equational-подмножестве (`fmod`),
+поэтому её функции полностью вычислимы: `reduce` даёт нормальную форму.
+Отдельная bounded transition layer использует `mod`/`rl` для поиска
+переходов абстрактного SM83/MBC1-состояния; это не цикл-точный эмулятор.
 
 Проверено на Maude **3.5.1**. Зависимости — только стандартная библиотека
 Maude (`STRING`, `CONVERSION`, `LIST`, `BOOL`, `NAT`).
@@ -28,6 +30,11 @@ cd maude
 MAUDE_LIB=. maude
 Maude> load gbc-cfg.maude .
 Maude> reduce sm83DisasmRange(parseHex("00 c3 50 01"), 0, 256, 1, 4) .
+
+# 4. Проверить bounded SM83/MBC1 transition layer отдельно
+cd ..
+ulimit -s unlimited
+/home/user/maude-bin/maude -no-banner maude/gbc-sm83-transition.maude
 ```
 
 > **Важно про стек.** Maude по умолчанию имеет маленький лимит стека; на ROM
@@ -38,9 +45,12 @@ Maude> reduce sm83DisasmRange(parseHex("00 c3 50 01"), 0, 256, 1, 4) .
 
 Для SM83-декодирования, explicit-entry CFG, xrefs, CPU-to-file mapping и
 MBC1 snapshot semantics см. [`docs/sm83.md`](docs/sm83.md) и
-[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Анализ всегда
-ограничен явными seeds и диапазонами: линейный sample банка 2/3 не считается
-доказанным кодом, а глобальной эвристики code/data в toolkit нет.
+[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Для
+исполняемых bounded-переходов CPU/MBC см. [`docs/transition-model.md`](docs/transition-model.md).
+Анализ всегда ограничен явными seeds, состояниями и диапазонами: линейный
+sample банка 2/3 не считается доказанным кодом, а глобальной эвристики
+code/data в toolkit нет. Актуальный список незавершённых возможностей —
+[`TODO.md`](TODO.md).
 
 ---
 
@@ -66,11 +76,18 @@ gbc-toolkit/
 │   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
+│   ├── gbc-sm83-transition.maude
+│   │                         bounded SM83/MBC1 rewrite semantics
 │   └── gbc-dump.maude       bounded token/command dump helpers
 ├── data/fonts/              sample BDF, PSF and raw font inputs
-├── docs/                    architecture, workflows, CFG and ROM analysis notes
+├── docs/                    architecture, workflows, CFG, ROM and transition notes
+├── TODO.md                 capability ledger and completion criteria
 └── tests/
-    ├── toolkit-tests.maude  534 legacy + 46 symbolic obligations; 1252 witnesses
+    ├── toolkit-tests.maude  626 search + 626 vu-narrow obligations
+    ├── transition-proof-tests.maude
+    │                         32 search + 31 vu-narrow obligations
+    ├── transition-counterexample-tests.maude
+    │                         3 expected no-solution checks
     ├── run-tests.sh         regression runner and warning/error checks
     └── tetris-header.sh     independent external-ROM validation
 ```
@@ -79,6 +96,7 @@ The foundational load order is:
 
 ```text
 gbc-core → gbc-bits / gbc-num → gbc-header → gbc-banked → gbc-sm83 → gbc-cfg
+                                              ├→ gbc-sm83-transition (separate mod/rl layer)
                                               └→ optional text, graphics, music, font and patch profiles
 ```
 
@@ -560,7 +578,32 @@ trackerNote(step, note, ticks)
 
 ---
 
-## 5г. Растровые шрифты (`gbc-font.maude`)
+## 5г. Ограниченная модель исполнения SM83/MBC1 (`gbc-sm83-transition.maude`)
+
+Это отдельная `mod` с правилами `rl`, а не продолжение equational CFG.
+Состояние явно содержит ROM, MBC1 snapshot, PC/SP, регистры A/F/B/C/D/E/H/L,
+IME, HALT/STOP, IE/IF, фазу fetch/execute и bounded RAM/stack image.
+
+Текущая executable-поверхность включает:
+
+* MBC1 mode 0/1: raw/effective low bank, high bank, fixed/switchable ROM
+  windows, external-RAM enable/banking и адресные read/write helpers;
+* abstract interrupt priority/vector/stack dispatch;
+* generic base `LD r,r'` (`0x40–0x7F`, кроме `HALT`) и ALU groups
+  `ADD/ADC/SUB/SBC/AND/XOR/OR/CP` (`0x80–0xBF`);
+* CB rotate/shift, `BIT`, `RES`, `SET`, включая `(HL)` helpers;
+* selected dedicated rules: `NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, `JP`,
+  `CALL`, `RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, `LD (a16),A`;
+* explicit `unsupported` and `illegal` phase states instead of silently
+  treating every opcode as executable code.
+
+PC advances abstractly by one base byte or two CB bytes. Timing, bus contention,
+delayed interrupt behavior, complete opcode coverage, PPU/timer/DMA state and
+full dynamic MBC execution are **not** implemented. Proof details and the
+current scope ledger are in [`docs/transition-model.md`](docs/transition-model.md)
+and [`TODO.md`](TODO.md).
+
+## 5д. Растровые шрифты (`gbc-font.maude`)
 
 Модуль закрывает цепочку «внешний шрифт → ROM-хак»: разбор чужого
 растрового шрифта, приведение к стилю нативного шрифта Game Boy (8×8,
@@ -820,24 +863,30 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 
 ## Статус
 
-* `tests/toolkit-tests.maude` содержит 534 бывших ground obligations и 46
-  дополнительных symbolic obligations; каждая проверяется `search` и
-  `vu-narrow`, всего 1252 proof witnesses. Warnings и fatal errors — 0 в
-  последней проверке Maude 3.5.1.
-* Базовые, банковые, текстовые, patch, graphics, music, font и SM83/CFG
-  модули загружаются в проверенном workflow без предупреждений.
+* `tests/toolkit-tests.maude` содержит 626 `search` и 626 `vu-narrow`
+  obligations — всего 1252 proof witnesses. `tests/transition-proof-tests.maude`
+  содержит 32 `search` и 31 `vu-narrow` bounded transition obligations —
+  всего 63 witnesses. Counterexample suite содержит 3 ожидаемых `No solution`.
+  В последней полной проверке warnings и fatal errors — 0.
+* Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG и
+  transition modules загружаются в проверенном workflow; transition layer
+  остаётся отдельной частичной `mod`/`rl` моделью.
 * Независимый `tests/tetris-header.sh` для внешнего Tetris DX ROM проходит все
   24 header/full-image/2bpp reachability proof witnesses (12 with each
   concrete `search` and `vu-narrow`).
 * SM83 base/CB decoder, explicit-entry bounded CFG, xrefs и bank-aware
-  fixed-window mapping реализованы; полная реализация CPU/MBC во времени и
-  глобальная code/data классификация намеренно не заявляются.
+  fixed-window mapping реализованы. Bounded CPU/MBC1 foundation теперь также
+  существует, но полная реализация SM83/MBC/hardware во времени,
+  value-analysis, scalable full-ROM CFG и code/data classification намеренно
+  не заявляются.
 * Сверено с настоящим Flips (IPS/UPS/BPS), `mido` (MIDI),
   PIL 13.0.0 (шрифты: BDF → тайлы 2bpp побитово).
-* Не реализовано (осознанно, вне объёма): сжатие графики (LZ/VRAM-компрессия
-  игр), CPU emulator, автоматическое исполнение MBC transitions,
-  полноценный парсер .gbs/.vgm, многобайтовые терминаторы и MTE в
-  `gbc-text`/`gbc-romtext` (см. «Известное ограничение» в разделе 5г).
+* Не реализовано (осознанно, вне текущего объёма): полный SM83 rewrite
+  execution, cycle-accurate CPU/GBC hardware, complete dynamic MBC1,
+  full-ROM scalable CFG, indirect value analysis, automatic code/data
+  separation, game-specific compression/text-engine recovery, complete audio
+  engine modeling, многобайтовые терминаторы и MTE в `gbc-text`/`gbc-romtext`
+  (см. [`TODO.md`](TODO.md) и «Известное ограничение» в разделе 5д).
 
 ### Ограничения интерпретации
 

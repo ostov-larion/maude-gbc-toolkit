@@ -21,7 +21,8 @@ control.
 | Global checksum | `0xc800`, verified |
 
 The existing independent `tests/tetris-header.sh` smoke test was run against
-the attachment and passed all 12 checks.
+the attachment and passed all 24 proof witnesses (12 properties checked by
+both `search` and `vu-narrow`).
 
 ## Fixed-bank entry points
 
@@ -110,4 +111,7 @@ expensive. The ROM itself is not copied into the repository.
 The CFG layer should be seeded with reset/vector entries explicitly and should
 carry an MBC1 bank snapshot when following `0x4000–0x7fff` targets. Bank-switch
 writes are not auto-detected from arbitrary bytes; they need an explicit MBC1
-state/profile.
+state/profile. The repository's transition module provides only a bounded
+abstract CPU/MBC1 proof surface and has not been used here to claim full-ROM
+execution, complete dynamic banking, or hardware behavior. See
+[`transition-model.md`](transition-model.md) and [`../TODO.md`](../TODO.md).
