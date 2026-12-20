@@ -22,7 +22,7 @@ Validated with the local Maude 3.5.1 binary:
 
 ```text
 tests/toolkit-tests.maude             626 search + 626 vu-narrow = 1,252 witnesses
-tests/transition-proof-tests.maude     50 search +  49 vu-narrow =    99 witnesses
+tests/transition-proof-tests.maude     53 search +  52 vu-narrow =   105 witnesses
 tests/transition-counterexample-tests.maude                         3 expected no-solution checks
 ```
 
@@ -40,7 +40,7 @@ about counts.
 
 | # | Requested capability | Status | Current evidence | Exit condition for completion |
 |---:|---|---|---|---|
-| 1 | Full SM83 rewrite execution | **partial** | `gbc-sm83-transition.maude` has explicit CPU/phase state, selected dedicated rules, generic 8-bit `LD`/ALU/INC/DEC groups, selected 16-bit pair loads/increments/`ADD HL,rr`, `PUSH/POP rr` with AF masking, selected conditional `CALL`/`RET`, RST stack/vector effects, CB groups, interrupts, stack helpers, unsupported and illegal phases. | Every legal base and CB opcode has tested operand, flag, memory, PC, stack, interrupt, and timing semantics, with no unsupported legal opcode left in the executable surface. |
+| 1 | Full SM83 rewrite execution | **partial** | `gbc-sm83-transition.maude` has explicit CPU/phase state, selected dedicated rules, generic 8-bit `LD`/ALU/INC/DEC groups, `SCF`/`CCF`/`CPL`, selected 16-bit pair loads/increments/`ADD HL,rr`, `PUSH/POP rr` with AF masking, selected conditional `CALL`/`RET`, RST stack/vector effects, CB groups, interrupts, stack helpers, unsupported and illegal phases. | Every legal base and CB opcode has tested operand, flag, memory, PC, stack, interrupt, and timing semantics, with no unsupported legal opcode left in the executable surface. |
 | 2 | Complete dynamic MBC1 | **partial** | Bounded MBC1 register algebra, effective bank mapping, mode 0/1 ROM windows, external-RAM banking, ROM/RAM read/write helpers, and one CPU MBC-write path. | Every MBC1-relevant CPU write path updates a shared runtime snapshot; ROM/RAM reads, aliasing, forbidden values, mode changes, and bank limits are covered by exhaustive bounded properties. |
 | 3 | GBC hardware state | **partial foundation** | CPU IE/IF/IME, interrupt vectors, abstract VRAM/WRAM/OAM/I/O/HRAM/external-RAM map, and stack/RAM images exist. | Add a coherent bus-visible state for PPU/LCD modes, timers, serial, joypad, DMA/HDMA, speed/key1, palette/VRAM/WRAM banking, boot/interrupt behavior, and documented timing or an explicit abstraction contract for each device. |
 | 4 | Scalable full-ROM CFG | **partial / blocked** | `gbc-cfg.maude` provides explicit-entry bank-aware bounded CFG/xrefs. A flat `GBStr` full-image attempt was killed with status 137. | Replace or augment the flat term with a compact byte-array/stream representation and implement bounded multi-bank worklists that can process a complete ROM with reproducible resource limits. |
@@ -61,7 +61,8 @@ about counts.
       including aliasing cases such as `LD (HL),(HL)` being `HALT` rather than
       a generic load.
 - [ ] Complete flag semantics for 8-bit ALU, rotates/shifts, `INC`/`DEC`,
-      16-bit arithmetic, `DAA`, `SCF`, `CCF`, `CPL`, and flag-preserving ops.
+      16-bit arithmetic, `DAA`, and remaining flag-preserving ops; `SCF`,
+      `CCF`, and `CPL` currently have bounded selected coverage.
 - [ ] Extend the current immediate, pair, and restart semantics with complete
       stack, conditional-call/return, and memory-I/O instruction coverage and
       exact PC/stack effects for every supported form.
@@ -118,7 +119,7 @@ about counts.
 - [ ] Keep `README.md`, `docs/README.md`, `docs/architecture.md`,
       `docs/sm83.md`, `docs/rom-analysis-workflow.md`, and this file aligned
       with the actual test counts and module surface; the current transition
-      snapshot is 50 search plus 49 vu-narrow obligations.
+      snapshot is 53 search plus 52 vu-narrow obligations.
 - [ ] Update the transition-model document whenever a new opcode, hardware
       component, or proof fixture is added.
 - [ ] Record a reproducible command, bound, result, and limitation for every

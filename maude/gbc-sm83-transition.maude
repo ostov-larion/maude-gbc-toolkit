@@ -664,7 +664,8 @@ mod GBC-SM83-TRANSITION is
   op smSpecialOpcode : Nat -> Bool .
   eq smSpecialOpcode(Op) =
      (Op == 0 or Op == 7 or Op == 15 or Op == 16 or Op == 23
-      or Op == 31 or Op == 62 or Op == 118
+      or Op == 31 or Op == 47 or Op == 55 or Op == 62
+      or Op == 63 or Op == 118
       or Op == 32 or Op == 40 or Op == 192 or Op == 194
       or Op == 195 or Op == 196 or Op == 200 or Op == 201
       or Op == 202 or Op == 204 or Op == 205 or Op == 217
@@ -673,6 +674,27 @@ mod GBC-SM83-TRANSITION is
 
   op smIsIllegal : Nat -> Bool .
   eq smIsIllegal(Op) = smSpecFlow(smSpecFor(Op)) == smIllegal .
+
+  *** Flag-control instructions preserve Z/C as specified while clearing or
+  *** setting N/H; CPL also complements A in the bounded 8-bit domain.
+  op smCcfCarry : Nat -> Nat .
+  eq smCcfCarry(0) = 1 .
+  eq smCcfCarry(1) = 0 .
+  eq smCcfCarry(N) = 0 [owise] .
+
+  op smScfRegs : SM83Regs -> SM83Regs .
+  eq smScfRegs(Regs) =
+     smSetF(Regs, smFlagsByte(smFlagZ(smF(Regs)), 0, 0, 1)) .
+
+  op smCcfRegs : SM83Regs -> SM83Regs .
+  eq smCcfRegs(Regs) =
+     smSetF(Regs, smFlagsByte(smFlagZ(smF(Regs)), 0, 0,
+                               smCcfCarry(smFlagC(smF(Regs))))) .
+
+  op smCplRegs : SM83Regs -> SM83Regs .
+  eq smCplRegs(Regs) =
+     smSetF(smSetA(Regs, xor8(smA(Regs), 255)),
+            smFlagsByte(smFlagZ(smF(Regs)), 1, 1, smFlagC(smF(Regs)))) .
 
   *** CB-prefixed operations.  The decoder's second byte is passed as Op.
   op smCbRotateValue : Nat Nat Nat -> Nat .
@@ -1224,6 +1246,30 @@ mod GBC-SM83-TRANSITION is
   => smMachine(ROM, MBC,
        smCpu(smPcNext(PC, 1), SP, Regs, IME, Halted, Stopped, IE, IF),
        smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-scf] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(55), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smScfRegs(Regs),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-ccf] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(63), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smCcfRegs(Regs),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-cpl] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(47), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smCplRegs(Regs),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
   [narrowing] .
 
   rl [sm-rlca] :

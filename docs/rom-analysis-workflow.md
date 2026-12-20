@@ -93,8 +93,9 @@ For a small stateful execution question, use the separate
 `gbc-sm83-transition.maude` layer. It can fetch through an explicit MBC1
 snapshot and rewrite selected CPU/interrupt/stack/RAM transitions. Its generic
 surface currently covers selected base and 16-bit pair operations,
-`PUSH/POP rr` with AF masking, selected conditional `CALL`/`RET`, RST
-stack/vector effects, and all CB group shapes, but legal opcodes outside that
+`SCF`/`CCF`/`CPL`, `PUSH/POP rr` with AF masking, selected conditional
+`CALL`/`RET`, RST stack/vector effects, and all CB group shapes, but legal
+opcodes outside that
 surface are classified as unsupported. Opcode and memory-region dispatch are
 expressed with ordered equations instead of nested conditional ladders. It is
 a bounded proof model, not a replacement for the CFG and not a full emulator.
@@ -143,8 +144,8 @@ tests/run-tests.sh /home/user/maude-bin/maude
 
 The functional suite currently runs 626 obligations twice: once with
 concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
-for 1,252 proof witnesses. The transition suite adds 50 `search` and 49
-`vu-narrow` bounded obligations, for 99 additional witnesses. The separate
+for 1,252 proof witnesses. The transition suite adds 53 `search` and 52
+`vu-narrow` bounded obligations, for 105 additional witnesses. The separate
 counterexample suite expects three `No solution` results. The validated full
 run has no unexpected no-solution obligations, warnings, or fatal errors. Treat
 these counts as a snapshot of the current suite, not as a universal guarantee
