@@ -1,0 +1,333 @@
+******************************************************************************
+*** GBC TOOLKIT -- CPU/MBC transition proof obligations
+***
+*** Every concrete transition probe starts from a ground bounded machine state
+*** and reaches a ground observer marker.  Symbolic vu-narrow probes retain
+*** variables and use mbc1Assume/smCpuAssume as explicit state assumptions.
+******************************************************************************
+
+load ../maude/gbc-sm83-transition.maude .
+
+fmod TRANSITION-FIXTURES is
+  protecting GBC-CFG .
+
+  op smNopJpRom : -> GBStr .
+  eq smNopJpRom = parseHex("00 c3 06 00 00 00 3e 42") .
+
+  op smCallRom : -> GBStr .
+  eq smCallRom = parseHex("cd 06 00 00 00 00 c9") .
+
+  op smLdRom : -> GBStr .
+  eq smLdRom = parseHex("3e 42") .
+
+  op smMbcWriteRom : -> GBStr .
+  eq smMbcWriteRom = parseHex("ea 00 20") .
+
+  *** CP A,42; JR NZ,+2.  A=42 takes the Z=1 fall-through edge; A=0
+  *** takes the Z=0 branch edge.
+  op smCondRom : -> GBStr .
+  eq smCondRom = parseHex("fe 42 20 02 00 00 3e 99") .
+
+  op smInterruptRom : -> GBStr .
+  eq smInterruptRom = parseHex("00") .
+
+  op smMapRom : -> GBStr .
+  eq smMapRom = parseHex("aa") .
+
+endfm
+
+mod TRANSITION-PROOF is
+  including GBC-SM83-TRANSITION .
+  including TRANSITION-FIXTURES .
+
+  sort ProofState .
+  subsort SM83Machine < ProofState .
+  vars A F B C D E H L SP IME Halted Stopped IE IF Mode : Nat .
+  vars ROM RAM : GBStr .
+  var MBC : MBC1State .
+  var Regs : SM83Regs .
+  var CPU : SM83Cpu .
+  var Phase : SM83Phase .
+
+  op smTinyMemory : -> SM83Memory .
+  eq smTinyMemory = smMemory(zeros(1), zeros(1), zeros(1),
+                             zeros(1), zeros(1), zeros(1)) .
+
+  op goal : Bool -> ProofState [ctor] .
+  op proved : -> ProofState [ctor] .
+  op reachedJp : -> ProofState [ctor] .
+  op reachedLdA : -> ProofState [ctor] .
+  op reachedCallRet : -> ProofState [ctor] .
+  op reachedMbcWrite : -> ProofState [ctor] .
+  op reachedCondZ : -> ProofState [ctor] .
+  op reachedCondNZ : -> ProofState [ctor] .
+  op reachedInterrupt : -> ProofState [ctor] .
+  op proofJp : -> ProofState [ctor] .
+  op proofLdA : -> ProofState [ctor] .
+  op proofCallRet : -> ProofState [ctor] .
+  op proofMbcWrite : -> ProofState [ctor] .
+  op proofCondZ : -> ProofState [ctor] .
+  op proofCondNZ : -> ProofState [ctor] .
+  op proofInterrupt : -> ProofState [ctor] .
+  op goodMbc : -> ProofState [ctor] .
+  op goodCpu : -> ProofState [ctor] .
+  op badMbc : -> ProofState [ctor] .
+  op badCpu : -> ProofState [ctor] .
+  op observeMbc : MBC1State -> ProofState [ctor] .
+  op observeCpu : SM83Cpu -> ProofState [ctor] .
+
+  *** Ground proof endpoint and explicit good/bad invariant observers.
+  rl [goal-true] : goal(true) => proved [narrowing] .
+  crl [good-mbc-observer] : observeMbc(MBC) => goodMbc
+    if mbc1Valid(MBC) == true .
+  crl [bad-mbc-observer] : observeMbc(MBC) => badMbc
+    if mbc1Valid(MBC) == false .
+  crl [good-cpu-observer] : observeCpu(CPU) => goodCpu
+    if smCpuValid(CPU) == true .
+  crl [bad-cpu-observer] : observeCpu(CPU) => badCpu
+    if smCpuValid(CPU) == false .
+
+  *** State predicates are explicit rewrite observers.  Their RHS markers
+  *** are ground, while the LHS variables make the predicates reusable by
+  *** vu-narrow over symbolic states.
+  rl [jp-observer] :
+     smMachine(ROM, MBC,
+       smCpu(6, SP, Regs, IME, Halted, Stopped, IE, IF), Phase, RAM)
+     => reachedJp [narrowing] .
+  rl [ld-a-observer] :
+     smMachine(ROM, MBC,
+       smCpu(2, 16, smRegs(66, F, B, C, D, E, H, L),
+             IME, Halted, Stopped, IE, IF), Phase, RAM)
+     => reachedLdA [narrowing] .
+  rl [call-ret-observer] :
+     smMachine(ROM, MBC,
+       smCpu(3, 16, Regs, IME, Halted, Stopped, IE, IF), Phase, RAM)
+     => reachedCallRet [narrowing] .
+  rl [mbc-write-observer] :
+     smMachine(ROM, mbc1(1, 0, 0, 0),
+       smCpu(3, SP, Regs, IME, Halted, Stopped, IE, IF), Phase, RAM)
+     => reachedMbcWrite [narrowing] .
+  rl [cond-z-observer] :
+     smMachine(ROM, MBC,
+       smCpu(4, SP, smRegs(A, 128, B, C, D, E, H, L),
+             IME, Halted, Stopped, IE, IF), Phase, RAM)
+     => reachedCondZ [narrowing] .
+  rl [cond-nz-observer] :
+     smMachine(ROM, MBC,
+       smCpu(6, SP, smRegs(A, 0, B, C, D, E, H, L),
+             IME, Halted, Stopped, IE, IF), Phase, RAM)
+     => reachedCondNZ [narrowing] .
+  rl [interrupt-observer] :
+     smMachine(ROM, MBC,
+       smCpu(64, 14, Regs, 0, Halted, Stopped, 1, 0), Phase, RAM)
+     => reachedInterrupt [narrowing] .
+
+  rl [observer-jp] : reachedJp => proofJp [narrowing] .
+  rl [observer-ld-a] : reachedLdA => proofLdA [narrowing] .
+  rl [observer-call-ret] : reachedCallRet => proofCallRet [narrowing] .
+  rl [observer-mbc-write] : reachedMbcWrite => proofMbcWrite [narrowing] .
+  rl [observer-cond-z] : reachedCondZ => proofCondZ [narrowing] .
+  rl [observer-cond-nz] : reachedCondNZ => proofCondNZ [narrowing] .
+  rl [observer-interrupt] : reachedInterrupt => proofInterrupt [narrowing] .
+  rl [finish-jp] : proofJp => proved [narrowing] .
+  rl [finish-ld-a] : proofLdA => proved [narrowing] .
+  rl [finish-call-ret] : proofCallRet => proved [narrowing] .
+  rl [finish-mbc-write] : proofMbcWrite => proved [narrowing] .
+  rl [finish-cond-z] : proofCondZ => proved [narrowing] .
+  rl [finish-cond-nz] : proofCondNZ => proved [narrowing] .
+  rl [finish-interrupt] : proofInterrupt => proved [narrowing] .
+endm
+
+*** ------------------------------------------------------------------
+*** MBC1 register algebra, including both banking modes and RAM banking.
+*** ------------------------------------------------------------------
+search [1,1] in TRANSITION-PROOF :
+  goal(mbc1FixedBank(mbc1(E:Nat, L:Nat, H:Nat, 0)) == 0) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1FixedBank(mbc1(E:Nat, L:Nat, H:Nat, 0)) =>* 0 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(mbc1EffectiveLow(mbc1(E:Nat, 0, H:Nat, Mode:Nat)) == 1) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1EffectiveLow(mbc1(E:Nat, 0, H:Nat, Mode:Nat)) =>* 1 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(mbc1FixedBank(mbc1(E:Nat, L:Nat, H:Nat, 1)) == (H:Nat rem 4) * 32)
+  =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1FixedBank(mbc1(E:Nat, L:Nat, H:Nat, 1)) =>* (H:Nat rem 4) * 32 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(mbc1WindowBank(mbc1(E:Nat, L:Nat, H:Nat, 0)) ==
+       (H:Nat rem 4) * 32 + mbc1EffectiveLow(mbc1(E:Nat, L:Nat, H:Nat, 0)))
+  =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1WindowBank(mbc1(E:Nat, L:Nat, H:Nat, 0)) =>*
+  (H:Nat rem 4) * 32 + mbc1EffectiveLow(mbc1(E:Nat, L:Nat, H:Nat, 0)) .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(mbc1WindowBank(mbc1(E:Nat, L:Nat, H:Nat, 1)) ==
+       mbc1EffectiveLow(mbc1(E:Nat, L:Nat, H:Nat, 1))) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1WindowBank(mbc1(E:Nat, L:Nat, H:Nat, 1)) =>*
+  mbc1EffectiveLow(mbc1(E:Nat, L:Nat, H:Nat, 1)) .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(mbc1RamBank(mbc1(E:Nat, L:Nat, H:Nat, 0)) == 0) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1RamBank(mbc1(E:Nat, L:Nat, H:Nat, 1)) =>* H:Nat rem 4 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(mbc1Write(mbc1(1, 7, 2, 1), 8192, 0) == mbc1(1, 0, 2, 1))
+  =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1Write(mbc1(1, 7, 2, 1), 8192, 0) =>* mbc1(1, 0, 2, 1) .
+
+*** ------------------------------------------------------------------
+*** Explicit memory-map read/write observers.
+*** ------------------------------------------------------------------
+search [1,1] in TRANSITION-PROOF :
+  goal(smMemoryRead(smMapRom, mbc1Init, smTinyMemory, 0) == 170)
+  =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smMemoryRead(smMapRom, mbc1Init, smTinyMemory, 0) =>* 170 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(smMemoryRead(smMapRom, mbc1Init,
+    smMapWriteMemory(smMapWrite(mbc1Init, smTinyMemory, 32768, 66)), 32768)
+    == 66) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smMemoryRead(smMapRom, mbc1Init,
+    smMapWriteMemory(smMapWrite(mbc1Init, smTinyMemory, 32768, 66)), 32768)
+    =>* 66 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(smMemoryRead(smMapRom, mbc1Init,
+    smMapWriteMemory(smMapWrite(mbc1Init, smTinyMemory, 49152, 66)), 57344)
+    == 66) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smMemoryRead(smMapRom, mbc1Init,
+    smMapWriteMemory(smMapWrite(mbc1Init, smTinyMemory, 49152, 66)), 57344)
+    =>* 66 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(smMapWriteMbc(smMapWrite(mbc1Init, smTinyMemory, 8192, 0)) ==
+       mbc1(1, 0, 0, 0)) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smMapWriteMbc(smMapWrite(mbc1Init, smTinyMemory, 8192, 0)) =>*
+  mbc1(1, 0, 0, 0) .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(smMemoryReadCpu(smMapRom, mbc1Init, smTinyMemory,
+    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 7, 3),
+    65535) == 7) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smMemoryReadCpu(smMapRom, mbc1Init, smTinyMemory,
+    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 7, 3),
+    65535) =>* 7 .
+
+search [1,1] in TRANSITION-PROOF :
+  goal(smIE(smMapWriteCpu(
+    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
+    65535, 31)) == 31) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smIE(smMapWriteCpu(
+    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
+    65535, 31)) =>* 31 .
+
+*** ------------------------------------------------------------------
+*** Ground transition searches and symbolic narrowing over the same paths.
+*** ------------------------------------------------------------------
+search [1,8] in TRANSITION-PROOF :
+  smStart(smNopJpRom, 0, 16) =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStart(smNopJpRom, 0, 16) =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStart(smLdRom, 0, 16) =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStart(smLdRom, 0, 16) =>* proved .
+
+search [1,10] in TRANSITION-PROOF :
+  smStart(smCallRom, 0, 16) =>* proved .
+vu-narrow [1,10] in TRANSITION-PROOF :
+  smStart(smCallRom, 0, 16) =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStart(smMbcWriteRom, 0, 16) =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStart(smMbcWriteRom, 0, 16) =>* proved .
+
+*** CP flag update plus both conditional-control-flow outcomes.
+search [1,10] in TRANSITION-PROOF :
+  smStartRegs(smCondRom, 0, 16, smRegs(66, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,10] in TRANSITION-PROOF :
+  smStartRegs(smCondRom, 0, 16, smRegs(66, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,10] in TRANSITION-PROOF :
+  smStartRegs(smCondRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,10] in TRANSITION-PROOF :
+  smStartRegs(smCondRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+*** One symbolic narrowing step keeps ROM/RAM variables and exposes the
+*** fetched opcode as a symbolic term rather than exploring a full ROM.
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smMachine(ROM:GBStr, mbc1(1, 1, 0, 0),
+    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
+    smFetch, RAM:GBStr) =>*
+  smMachine(ROM:GBStr, mbc1(1, 1, 0, 0),
+    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
+    smExecOp(Op:Nat), RAM:GBStr) .
+
+*** Symbolic interrupt narrowing keeps ROM and stack image variables.
+vu-narrow [1,2] in TRANSITION-PROOF :
+  smMachine(ROM:GBStr, mbc1(1, 1, 0, 0),
+    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 1, 0, 0, 1, 1),
+    smFetch, RAM:GBStr) =>*
+  smMachine(ROM:GBStr, mbc1(1, 1, 0, 0),
+    smCpu(64, 14, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 1, 0),
+    smFetch, smStackPush(RAM:GBStr, 16, 0)) .
+
+*** IME=1 with VBlank enabled and requested dispatches to 0x40.
+search [1,5] in TRANSITION-PROOF :
+  smStartInterrupt(smInterruptRom, 0, 16,
+    smRegs(0, 0, 0, 0, 0, 0, 0, 0), 1, 1) =>* proved .
+search [1,1] in TRANSITION-PROOF :
+  goal(smInterruptPending(1, 1) == 0) =>* proved .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smInterruptPending(1, 1) =>* 0 .
+
+*** Ground invariant observers and bounded-state assumptions.
+search [1,1] in TRANSITION-PROOF :
+  observeMbc(mbc1(1, 1, 0, 0)) =>* goodMbc .
+search [1,1] in TRANSITION-PROOF :
+  observeCpu(smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0))
+  =>* goodCpu .
+search [1,1] in TRANSITION-PROOF :
+  observeMbc(mbc1(1, 32, 0, 0)) =>* badMbc .
+search [1,1] in TRANSITION-PROOF :
+  observeCpu(smCpu(65536, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0))
+  =>* badCpu .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  mbc1Assume(E:Nat, L:Nat, H:Nat, Mode:Nat) =>*
+  mbc1(E:Nat rem 2, L:Nat rem 32, H:Nat rem 4, Mode:Nat rem 2) .
+vu-narrow [1,1] in TRANSITION-PROOF :
+  smMachineAssume(smMachine(ROM:GBStr,
+    mbc1(E:Nat, L:Nat, H:Nat, Mode:Nat),
+    smCpu(PC:Nat, SP:Nat,
+      smRegs(A:Nat, F:Nat, B:Nat, C:Nat, D:Nat, E:Nat, H:Nat, L:Nat),
+      IME:Nat, Halted:Nat, Stopped:Nat, IE:Nat, IF:Nat),
+    Phase:SM83Phase, RAM:GBStr)) =>*
+  smMachine(ROM:GBStr,
+    mbc1(E:Nat rem 2, L:Nat rem 32, H:Nat rem 4, Mode:Nat rem 2),
+    smCpu(PC:Nat rem 65536, SP:Nat rem 65536,
+      smRegs(A:Nat rem 256, F:Nat rem 256, B:Nat rem 256,
+             C:Nat rem 256, D:Nat rem 256, E:Nat rem 256,
+             H:Nat rem 256, L:Nat rem 256),
+      IME:Nat rem 2, Halted:Nat rem 2, Stopped:Nat rem 2,
+      IE:Nat rem 32, IF:Nat rem 32),
+    Phase:SM83Phase, RAM:GBStr) .

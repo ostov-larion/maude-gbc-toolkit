@@ -1,0 +1,653 @@
+******************************************************************************
+*** GBC TOOLKIT -- abstract SM83/MBC1 transition semantics
+***
+*** This is an executable proof model, not a cycle-accurate emulator.  It
+*** makes the CPU state, ROM mapping, stack, and MBC1 register effects explicit
+*** so that search and vu-narrow can reason about transitions.
+******************************************************************************
+
+load gbc-cfg.maude .
+
+mod GBC-SM83-TRANSITION is
+  protecting GBC-CFG .
+
+  sorts MBC1State SM83Regs SM83Cpu SM83Phase SM83Write SM83Memory
+        SM83MapWrite SM83Machine .
+
+  vars Enable Low High Mode Address Value CpuAddress Count : Nat .
+  vars A F B C D E H L PC SP IME Halted Stopped IE IF N Index : Nat .
+  vars Ext Vram Wram Oam Io Hram : GBStr .
+  vars ROM RAM : GBStr .
+  var Mem : SM83Memory .
+  var MBC : MBC1State .
+  var Regs : SM83Regs .
+  var CPU : SM83Cpu .
+  var Phase : SM83Phase .
+
+  *** ------------------------------------------------------------------
+  *** MBC1 register state and effective ROM mapping
+  *** ------------------------------------------------------------------
+  *** ram-enable, low five ROM bits, high two ROM bits, mode (0/1)
+  op mbc1 : Nat Nat Nat Nat -> MBC1State [ctor] .
+  op mbc1Init : -> MBC1State .
+  eq mbc1Init = mbc1(1, 1, 0, 0) .
+
+  op mbc1RamEnabled : MBC1State -> Nat .
+  eq mbc1RamEnabled(mbc1(Enable, Low, High, Mode)) = Enable .
+
+  op mbc1LowRom : MBC1State -> Nat .
+  eq mbc1LowRom(mbc1(Enable, Low, High, Mode)) = Low .
+
+  op mbc1HighRom : MBC1State -> Nat .
+  eq mbc1HighRom(mbc1(Enable, Low, High, Mode)) = High .
+
+  op mbc1Mode : MBC1State -> Nat .
+  eq mbc1Mode(mbc1(Enable, Low, High, Mode)) = Mode .
+
+  op mbc1EffectiveLow : MBC1State -> Nat .
+  eq mbc1EffectiveLow(mbc1(Enable, 0, High, Mode)) = 1 .
+  eq mbc1EffectiveLow(mbc1(Enable, Low, High, Mode)) = Low rem 32 [owise] .
+
+  op mbc1FixedBank : MBC1State -> Nat .
+  eq mbc1FixedBank(mbc1(Enable, Low, High, 0)) = 0 .
+  eq mbc1FixedBank(mbc1(Enable, Low, High, Mode)) = (High rem 4) * 32 [owise] .
+
+  op mbc1WindowBank : MBC1State -> Nat .
+  eq mbc1WindowBank(mbc1(Enable, Low, High, 0)) =
+     (High rem 4) * 32 + mbc1EffectiveLow(mbc1(Enable, Low, High, 0)) .
+  *** In RAM-banking mode the high register selects the fixed window and the
+  *** switch window uses only the low five ROM bits.
+  eq mbc1WindowBank(mbc1(Enable, Low, High, Mode)) =
+     mbc1EffectiveLow(mbc1(Enable, Low, High, Mode)) [owise] .
+
+  op mbc1RamBank : MBC1State -> Nat .
+  eq mbc1RamBank(mbc1(Enable, Low, High, 0)) = 0 .
+  eq mbc1RamBank(mbc1(Enable, Low, High, Mode)) = High rem 4 [owise] .
+
+  op mbc1Normal : MBC1State -> MBC1State .
+  eq mbc1Normal(mbc1(Enable, Low, High, Mode)) =
+     mbc1(Enable rem 2, Low rem 32, High rem 4, Mode rem 2) .
+
+  op mbc1Valid : MBC1State -> Bool .
+  eq mbc1Valid(MBC) = MBC == mbc1Normal(MBC) .
+
+  *** MBC1 writes.  The raw low register may contain zero; effective mapping
+  *** remaps its low-five-bit value to one.
+  op mbc1Write : MBC1State Nat Nat -> MBC1State .
+  eq mbc1Write(mbc1(Enable, Low, High, Mode), Address, Value) =
+     if Address < 8192
+     then mbc1(if (Value rem 16) == 10 then 1 else 0 fi,
+               Low, High, Mode)
+     else if Address < 16384
+     then mbc1(Enable, Value rem 32, High, Mode)
+     else if Address < 24576
+     then mbc1(Enable, Low, Value rem 4, Mode)
+     else if Address < 32768
+     then mbc1(Enable, Low, High, Value rem 2)
+     else mbc1(Enable, Low, High, Mode)
+     fi fi fi fi .
+
+  op mbc1FileOffset : MBC1State Nat -> Nat .
+  eq mbc1FileOffset(MBC, CpuAddress) =
+     if CpuAddress < 16384
+     then mbc1FixedBank(MBC) * 16384 + CpuAddress
+     else if CpuAddress < 32768
+     then mbc1WindowBank(MBC) * 16384 + (CpuAddress - 16384)
+     else 0
+     fi fi .
+
+  op mbc1ReadRom : GBStr MBC1State Nat -> Nat .
+  eq mbc1ReadRom(ROM, MBC, CpuAddress) =
+     at(ROM, mbc1FileOffset(MBC, CpuAddress)) .
+
+  *** External RAM is banked only in MBC1 mode 1.  The RAM image is a
+  *** concatenation of 8 KiB banks; disabled/out-of-window reads return FF.
+  op mbc1RamOffset : MBC1State Nat -> Nat .
+  eq mbc1RamOffset(MBC, CpuAddress) =
+     mbc1RamBank(MBC) * 8192 + (CpuAddress - 40960) .
+
+  op mbc1ReadRam : GBStr MBC1State Nat -> Nat .
+  eq mbc1ReadRam(RAM, MBC, CpuAddress) =
+     if mbc1RamEnabled(MBC) == 1 and
+        CpuAddress >= 40960 and CpuAddress < 49152
+     then at(RAM, mbc1RamOffset(MBC, CpuAddress))
+     else 255 fi .
+
+  op mbc1WriteRam : GBStr MBC1State Nat Nat -> GBStr .
+  eq mbc1WriteRam(RAM, MBC, CpuAddress, Value) =
+     if mbc1RamEnabled(MBC) == 1 and
+        CpuAddress >= 40960 and CpuAddress < 49152
+     then replace(RAM, mbc1RamOffset(MBC, CpuAddress), 1, p(Value rem 256))
+     else RAM fi .
+
+  *** ------------------------------------------------------------------
+  *** CPU registers and machine state
+  *** ------------------------------------------------------------------
+  *** A, F, B, C, D, E, H, L
+  op smRegs : Nat Nat Nat Nat Nat Nat Nat Nat -> SM83Regs [ctor] .
+  op smA : SM83Regs -> Nat .
+  op smF : SM83Regs -> Nat .
+  op smB : SM83Regs -> Nat .
+  op smC : SM83Regs -> Nat .
+  op smD : SM83Regs -> Nat .
+  op smE : SM83Regs -> Nat .
+  op smH : SM83Regs -> Nat .
+  op smL : SM83Regs -> Nat .
+  eq smA(smRegs(A, F, B, C, D, E, H, L)) = A .
+  eq smF(smRegs(A, F, B, C, D, E, H, L)) = F .
+  eq smB(smRegs(A, F, B, C, D, E, H, L)) = B .
+  eq smC(smRegs(A, F, B, C, D, E, H, L)) = C .
+  eq smD(smRegs(A, F, B, C, D, E, H, L)) = D .
+  eq smE(smRegs(A, F, B, C, D, E, H, L)) = E .
+  eq smH(smRegs(A, F, B, C, D, E, H, L)) = H .
+  eq smL(smRegs(A, F, B, C, D, E, H, L)) = L .
+
+  op smSetA : SM83Regs Nat -> SM83Regs .
+  eq smSetA(smRegs(A, F, B, C, D, E, H, L), Value) =
+     smRegs(Value rem 256, F, B, C, D, E, H, L) .
+
+  op smSetF : SM83Regs Nat -> SM83Regs .
+  eq smSetF(smRegs(A, F, B, C, D, E, H, L), Value) =
+     smRegs(A, Value rem 256, B, C, D, E, H, L) .
+
+  *** Z/N/H/C are the four architecturally visible flag bits in F.
+  op smFlagZ : Nat -> Nat .
+  op smFlagN : Nat -> Nat .
+  op smFlagH : Nat -> Nat .
+  op smFlagC : Nat -> Nat .
+  eq smFlagZ(F) = (F quo 128) rem 2 .
+  eq smFlagN(F) = (F quo 64) rem 2 .
+  eq smFlagH(F) = (F quo 32) rem 2 .
+  eq smFlagC(F) = (F quo 16) rem 2 .
+
+  op smSetFlagZ : Nat Nat -> Nat .
+  eq smSetFlagZ(F, Value) =
+     if Value rem 2 == 1 then (F rem 128) + 128 else F rem 128 fi .
+
+  op smHL : SM83Regs -> Nat .
+  eq smHL(Regs) = smH(Regs) * 256 + smL(Regs) .
+
+  *** PC, SP, registers, IME, halted, stopped, IE and IF.  The six-field
+  *** constructor remains a convenient zero-interrupt-state shorthand;
+  *** every machine state normalizes to the eight-field constructor.
+  op smCpu : Nat Nat SM83Regs Nat Nat Nat -> SM83Cpu .
+  op smCpu : Nat Nat SM83Regs Nat Nat Nat Nat Nat -> SM83Cpu [ctor] .
+  eq smCpu(PC, SP, Regs, IME, Halted, Stopped) =
+     smCpu(PC, SP, Regs, IME, Halted, Stopped, 0, 0) .
+  op smPC : SM83Cpu -> Nat .
+  op smSP : SM83Cpu -> Nat .
+  op smCpuRegs : SM83Cpu -> SM83Regs .
+  op smIME : SM83Cpu -> Nat .
+  op smHalted : SM83Cpu -> Nat .
+  op smStopped : SM83Cpu -> Nat .
+  op smIE : SM83Cpu -> Nat .
+  op smIF : SM83Cpu -> Nat .
+  eq smPC(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = PC .
+  eq smSP(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = SP .
+  eq smCpuRegs(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = Regs .
+  eq smIME(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = IME .
+  eq smHalted(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = Halted .
+  eq smStopped(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = Stopped .
+  eq smIE(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = IE .
+  eq smIF(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) = IF .
+
+  op smCpuValid : SM83Cpu -> Bool .
+  eq smCpuValid(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) =
+     PC < 65536 and SP < 65536 and smF(Regs) < 256 and
+     IME < 2 and Halted < 2 and Stopped < 2 and IE < 32 and IF < 32 .
+
+  *** Interrupt request/priority helpers.  Bits 0..4 are VBlank, STAT,
+  *** timer, serial and joypad; the lowest enabled pending bit wins.
+  op smInterruptPending : Nat Nat -> Nat .
+  eq smInterruptPending(IE, IF) =
+     if bitAt(IE, 0) * bitAt(IF, 0) == 1 then 0
+     else if bitAt(IE, 1) * bitAt(IF, 1) == 1 then 1
+     else if bitAt(IE, 2) * bitAt(IF, 2) == 1 then 2
+     else if bitAt(IE, 3) * bitAt(IF, 3) == 1 then 3
+     else if bitAt(IE, 4) * bitAt(IF, 4) == 1 then 4
+     else 5 fi fi fi fi fi .
+
+  op smInterruptVector : Nat -> Nat .
+  eq smInterruptVector(0) = 64 .
+  eq smInterruptVector(1) = 72 .
+  eq smInterruptVector(2) = 80 .
+  eq smInterruptVector(3) = 88 .
+  eq smInterruptVector(4) = 96 .
+  eq smInterruptVector(N) = 0 [owise] .
+
+  op smClearInterrupt : Nat Nat -> Nat .
+  eq smClearInterrupt(IF, Index) =
+     if bitAt(IF, Index) == 1 then sd(IF, pow2b(Index)) else IF fi .
+
+  op smRequestInterrupt : SM83Cpu Nat -> SM83Cpu .
+  eq smRequestInterrupt(
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), Index) =
+     smCpu(PC, SP, Regs, IME, Halted, Stopped, IE,
+           (IF + pow2b(Index)) rem 32) .
+
+  op smPcNext : Nat Nat -> Nat .
+  eq smPcNext(PC, Count) = (PC + Count) rem 65536 .
+
+  op smStackPush : GBStr Nat Nat -> GBStr .
+  eq smStackPush(RAM, SP, Value) =
+     replace(RAM, sd(SP, 2), 2, le16(Value)) .
+
+  op smStackPop : GBStr Nat -> Nat .
+  eq smStackPop(RAM, SP) = wordLE(RAM, SP) .
+
+  ops smFetch smExec : -> SM83Phase [ctor] .
+  op smExecOp : Nat -> SM83Phase [ctor] .
+  op smExecCond : Nat Nat -> SM83Phase [ctor] .
+  op smInterruptOp : Nat -> SM83Phase [ctor] .
+  op smFetchPhase : Nat SM83Regs -> SM83Phase .
+  eq smFetchPhase(32, Regs) = smExecCond(32, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(40, Regs) = smExecCond(40, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(194, Regs) = smExecCond(194, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(202, Regs) = smExecCond(202, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(N, Regs) = smExecOp(N) [owise] .
+
+  *** ROM, MBC1 state, CPU, phase, external RAM/stack image
+  op smMachine : GBStr MBC1State SM83Cpu SM83Phase GBStr
+               -> SM83Machine [ctor] .
+  op smMachineRom : SM83Machine -> GBStr .
+  op smMachineMbc : SM83Machine -> MBC1State .
+  op smMachineCpu : SM83Machine -> SM83Cpu .
+  op smMachinePhase : SM83Machine -> SM83Phase .
+  op smMachineRam : SM83Machine -> GBStr .
+  eq smMachineRom(smMachine(ROM, MBC, CPU, Phase, RAM)) = ROM .
+  eq smMachineMbc(smMachine(ROM, MBC, CPU, Phase, RAM)) = MBC .
+  eq smMachineCpu(smMachine(ROM, MBC, CPU, Phase, RAM)) = CPU .
+  eq smMachinePhase(smMachine(ROM, MBC, CPU, Phase, RAM)) = Phase .
+  eq smMachineRam(smMachine(ROM, MBC, CPU, Phase, RAM)) = RAM .
+
+  op smFetchMachine : GBStr MBC1State SM83Cpu -> SM83Phase .
+  eq smFetchMachine(ROM, MBC, CPU) =
+     if smIME(CPU) == 1 and
+        smInterruptPending(smIE(CPU), smIF(CPU)) < 5
+     then smInterruptOp(smInterruptPending(smIE(CPU), smIF(CPU)))
+     else smFetchPhase(mbc1ReadRom(ROM, MBC, smPC(CPU)),
+                       smCpuRegs(CPU)) fi .
+
+  op smMachineValid : SM83Machine -> Bool .
+  eq smMachineValid(smMachine(ROM, MBC, CPU, Phase, RAM)) =
+     mbc1Valid(MBC) and smCpuValid(CPU) .
+
+  *** Explicit bounded-state assumptions used by symbolic proof probes.  The
+  *** constructors normalize all register fields to the finite domains that
+  *** the transition model covers; they do not claim a full hardware model.
+  op mbc1Assume : Nat Nat Nat Nat -> MBC1State .
+  eq mbc1Assume(Enable, Low, High, Mode) =
+     mbc1(Enable rem 2, Low rem 32, High rem 4, Mode rem 2) .
+
+  op smRegsAssume : SM83Regs -> SM83Regs .
+  eq smRegsAssume(smRegs(A, F, B, C, D, E, H, L)) =
+     smRegs(A rem 256, F rem 256, B rem 256, C rem 256,
+            D rem 256, E rem 256, H rem 256, L rem 256) .
+
+  op smCpuAssume : SM83Cpu -> SM83Cpu .
+  eq smCpuAssume(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)) =
+     smCpu(PC rem 65536, SP rem 65536, smRegsAssume(Regs),
+           IME rem 2, Halted rem 2, Stopped rem 2, IE rem 32, IF rem 32) .
+
+  op smMachineAssume : SM83Machine -> SM83Machine .
+  eq smMachineAssume(smMachine(ROM, MBC, CPU, Phase, RAM)) =
+     smMachine(ROM, mbc1Assume(mbc1RamEnabled(MBC), mbc1LowRom(MBC),
+                               mbc1HighRom(MBC), mbc1Mode(MBC)),
+               smCpuAssume(CPU), Phase, RAM) .
+
+  op smInitial : GBStr -> SM83Machine .
+  eq smInitial(ROM) =
+     smMachine(ROM, mbc1Init,
+       smCpu(256, 65534, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0),
+       smFetch, zeros(65536)) .
+
+  *** Small bounded initial state for executable proof models.  The ROM and
+  *** RAM sizes are supplied by the caller so symbolic probes do not expand a
+  *** full 64 KiB memory term.
+  op smStart : GBStr Nat Nat -> SM83Machine .
+  eq smStart(ROM, PC, SP) =
+     smMachine(ROM, mbc1Init,
+       smCpu(PC, SP, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0),
+       smFetch, zeros(64)) .
+
+  op smStartRegs : GBStr Nat Nat SM83Regs -> SM83Machine .
+  eq smStartRegs(ROM, PC, SP, Regs) =
+     smMachine(ROM, mbc1Init, smCpu(PC, SP, Regs, 0, 0, 0),
+       smFetch, zeros(64)) .
+
+  op smStartInterrupt : GBStr Nat Nat SM83Regs Nat Nat -> SM83Machine .
+  eq smStartInterrupt(ROM, PC, SP, Regs, IE, IF) =
+     smMachine(ROM, mbc1Init, smCpu(PC, SP, Regs, 1, 0, 0, IE, IF),
+       smFetch, zeros(64)) .
+
+  *** ------------------------------------------------------------------
+  *** Explicit Game Boy address-space map.  The transition machine keeps a
+  *** small abstract stack image for bounded CPU traces; this separate map
+  *** gives every CPU region a concrete backing image for read/write proofs.
+  *** ------------------------------------------------------------------
+  op smMemory : GBStr GBStr GBStr GBStr GBStr GBStr -> SM83Memory [ctor] .
+  op smMemoryExt : SM83Memory -> GBStr .
+  op smMemoryVram : SM83Memory -> GBStr .
+  op smMemoryWram : SM83Memory -> GBStr .
+  op smMemoryOam : SM83Memory -> GBStr .
+  op smMemoryIo : SM83Memory -> GBStr .
+  op smMemoryHram : SM83Memory -> GBStr .
+  eq smMemoryExt(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Ext .
+  eq smMemoryVram(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Vram .
+  eq smMemoryWram(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Wram .
+  eq smMemoryOam(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Oam .
+  eq smMemoryIo(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Io .
+  eq smMemoryHram(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Hram .
+
+  op smMemoryRead : GBStr MBC1State SM83Memory Nat -> Nat .
+  eq smMemoryRead(ROM, MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address) =
+     if Address < 32768 then mbc1ReadRom(ROM, MBC, Address)
+     else if Address < 40960 then at(Vram, Address - 32768)
+     else if Address < 49152 then mbc1ReadRam(Ext, MBC, Address)
+     else if Address < 57344 then at(Wram, (Address - 49152) rem 8192)
+     else if Address < 65024 then at(Wram, (Address - 57344) rem 8192)
+     else if Address < 65184 then at(Oam, Address - 65024)
+     else if Address < 65280 then 255
+     else if Address < 65408 then at(Io, Address - 65280)
+     else if Address < 65535 then at(Hram, Address - 65408)
+     else 0 fi fi fi fi fi fi fi fi fi .
+
+  op smMemoryReadCpu : GBStr MBC1State SM83Memory SM83Cpu Nat -> Nat .
+  eq smMemoryReadCpu(ROM, MBC, Mem, CPU, 65295) = smIF(CPU) .
+  eq smMemoryReadCpu(ROM, MBC, Mem, CPU, 65535) = smIE(CPU) .
+  eq smMemoryReadCpu(ROM, MBC, Mem, CPU, Address) =
+     smMemoryRead(ROM, MBC, Mem, Address) [owise] .
+
+  op smMapWriteCpu : SM83Cpu Nat Nat -> SM83Cpu .
+  eq smMapWriteCpu(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+                   65295, Value) =
+     smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, Value rem 32) .
+  eq smMapWriteCpu(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+                   65535, Value) =
+     smCpu(PC, SP, Regs, IME, Halted, Stopped, Value rem 32, IF) .
+  eq smMapWriteCpu(CPU, Address, Value) = CPU [owise] .
+
+  op smMapWriteResult : MBC1State SM83Memory Nat Nat -> SM83MapWrite [ctor] .
+  op smMapWrite : MBC1State SM83Memory Nat Nat -> SM83MapWrite .
+  op smMapWriteMbc : SM83MapWrite -> MBC1State .
+  op smMapWriteMemory : SM83MapWrite -> SM83Memory .
+  eq smMapWriteMbc(smMapWriteResult(MBC, Mem, Address, Value)) = MBC .
+  eq smMapWriteMemory(smMapWriteResult(MBC, Mem, Address, Value)) = Mem .
+
+  eq smMapWrite(MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value) =
+     if Address < 32768
+     then smMapWriteResult(mbc1Write(MBC, Address, Value),
+                           smMemory(Ext, Vram, Wram, Oam, Io, Hram),
+                           Address, Value)
+     else if Address < 40960
+     then smMapWriteResult(MBC,
+                           smMemory(Ext, replace(Vram, Address - 32768, 1,
+                                                 p(Value rem 256)),
+                                    Wram, Oam, Io, Hram),
+                           Address, Value)
+     else if Address < 49152
+     then smMapWriteResult(MBC,
+                           smMemory(mbc1WriteRam(Ext, MBC, Address, Value),
+                                    Vram, Wram, Oam, Io, Hram),
+                           Address, Value)
+     else if Address < 57344
+     then smMapWriteResult(MBC,
+                           smMemory(Ext, Vram,
+                                    replace(Wram, (Address - 49152) rem 8192, 1,
+                                            p(Value rem 256)), Oam, Io, Hram),
+                           Address, Value)
+     else if Address < 65024
+     then smMapWriteResult(MBC,
+                           smMemory(Ext, Vram,
+                                    replace(Wram, (Address - 57344) rem 8192, 1,
+                                            p(Value rem 256)), Oam, Io, Hram),
+                           Address, Value)
+     else if Address < 65184
+     then smMapWriteResult(MBC,
+                           smMemory(Ext, Vram, Wram,
+                                    replace(Oam, Address - 65024, 1,
+                                            p(Value rem 256)), Io, Hram),
+                           Address, Value)
+     else if Address < 65280
+     then smMapWriteResult(MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram),
+                           Address, Value)
+     else if Address < 65408
+     then smMapWriteResult(MBC,
+                           smMemory(Ext, Vram, Wram, Oam,
+                                    replace(Io, Address - 65280, 1,
+                                            p(Value rem 256)), Hram),
+                           Address, Value)
+     else if Address < 65535
+     then smMapWriteResult(MBC,
+                           smMemory(Ext, Vram, Wram, Oam, Io,
+                                    replace(Hram, Address - 65408, 1,
+                                            p(Value rem 256))),
+                           Address, Value)
+     else smMapWriteResult(MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram),
+                           Address, Value)
+     fi fi fi fi fi fi fi fi fi .
+
+  *** ------------------------------------------------------------------
+  *** CPU/MBC transition rules
+  *** ------------------------------------------------------------------
+  *** Fetch is separate from execution so search paths expose the fetched
+  *** opcode and vu-narrow can symbolically instantiate it.
+  rl [sm-interrupt] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, 1, Halted, Stopped, IE, IF),
+       smInterruptOp(Index), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smInterruptVector(Index), sd(SP, 2), Regs, 0, 0, Stopped, IE,
+             smClearInterrupt(IF, Index)),
+       smFetch, smStackPush(RAM, SP, PC))
+  [narrowing] .
+
+  rl [sm-fetch] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  => smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetchMachine(ROM, MBC,
+                      smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)), RAM)
+  [narrowing] .
+
+  rl [sm-nop] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  *** LD A,d8.
+  rl [sm-ld-a-d8] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(62), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 2), SP,
+             smSetA(Regs, mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  *** CP d8 updates Z while preserving the other F bits.
+  rl [sm-cp-d8] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(254), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 2), SP,
+             smSetF(Regs,
+               smSetFlagZ(smF(Regs),
+                 if smA(Regs) == mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+                 then 1 else 0 fi)),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  *** Conditional JR: each flag assumption selects exactly one edge.
+  rl [sm-jr-nz-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(32, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smRelTarget(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1)), PC, 2),
+             SP, Regs, IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-jr-nz-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(32, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 2), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-jr-z-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(40, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smRelTarget(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1)), PC, 2),
+             SP, Regs, IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-jr-z-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(40, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 2), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  *** JP a16 and conditional JP NZ/Z.
+  rl [sm-jp-a16] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(195), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+             + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+             SP, Regs, IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-jp-nz-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(194, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+             + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+             SP, Regs, IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-jp-nz-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(194, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 3), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-jp-z-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(202, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+             + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+             SP, Regs, IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-jp-z-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecCond(202, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 3), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  *** CALL a16: push return PC, then enter target.
+  rl [sm-call-a16] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(205), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+             + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+             sd(SP, 2), Regs, IME, Halted, Stopped, IE, IF), smFetch,
+       smStackPush(RAM, SP, smPcNext(PC, 3)))
+  [narrowing] .
+
+  *** RET.
+  rl [sm-ret] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(201), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smStackPop(RAM, SP), (SP + 2) rem 65536, Regs,
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  *** JP (HL).
+  rl [sm-jp-hl] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(233), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smHL(Regs), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  *** EI and DI update the interrupt master enable bit.
+  rl [sm-ei] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(251), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, Regs, 1, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-di] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(243), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, Regs, 0, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  *** HALT and STOP are represented as CPU flags.  A pending interrupt has a
+  *** separate preemption rule at fetch states.
+  rl [sm-halt] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(118), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, Regs, IME, 1, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-stop] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(16), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 2), SP, Regs, IME, Halted, 1, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  *** Abstract CPU write used by memory-write instructions and proof queries.
+  op smWrite : MBC1State GBStr Nat Nat -> SM83Write [ctor] .
+  op smWriteMbc : SM83Write -> MBC1State .
+  op smWriteRam : SM83Write -> GBStr .
+  eq smWriteMbc(smWrite(MBC, RAM, Address, Value)) =
+     if Address < 32768 then mbc1Write(MBC, Address, Value) else MBC fi .
+  eq smWriteRam(smWrite(MBC, RAM, Address, Value)) =
+     if Address < 32768 then RAM else replace(RAM, Address, 1, p(Value)) fi .
+
+  *** LD (a16),A.  Writes in 0000-7fff affect MBC1 rather than RAM.
+  rl [sm-ld-a16-a] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(234), RAM)
+  => smMachine(ROM,
+       smWriteMbc(smWrite(
+         MBC, RAM,
+         mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+         + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+         smA(Regs))),
+       smCpu(smPcNext(PC, 3), SP, Regs, IME, Halted, Stopped, IE, IF), smFetch,
+       smWriteRam(smWrite(
+         MBC, RAM,
+         mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+         + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+         smA(Regs))))
+  [narrowing] .
+
+endm
