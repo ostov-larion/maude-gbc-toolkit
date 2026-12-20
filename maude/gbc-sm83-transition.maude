@@ -625,6 +625,40 @@ mod GBC-SM83-TRANSITION is
   eq smRstVector(255) = 56 .
   eq smRstVector(Op) = 0 [owise] .
 
+  *** PUSH/POP use the four stack pairs BC, DE, HL and AF.  AF writes
+  *** preserve only the architecturally visible upper flag nibble.
+  op smStackPushSupported : Nat -> Bool .
+  ceq smStackPushSupported(Op) = true
+    if Op == 197 or Op == 213 or Op == 229 or Op == 245 .
+  eq smStackPushSupported(Op) = false [owise] .
+
+  op smStackPopSupported : Nat -> Bool .
+  ceq smStackPopSupported(Op) = true
+    if Op == 193 or Op == 209 or Op == 225 or Op == 241 .
+  eq smStackPopSupported(Op) = false [owise] .
+
+  op smAF : SM83Regs -> Nat .
+  eq smAF(Regs) = smA(Regs) * 256 + ((smF(Regs) quo 16) rem 16) * 16 .
+
+  op smSetAF : SM83Regs Nat -> SM83Regs .
+  eq smSetAF(smRegs(A, F, B, C, D, E, H, L), Word) =
+     smRegs((Word quo 256) rem 256, ((Word quo 16) rem 16) * 16,
+            B, C, D, E, H, L) .
+
+  op smStackPairValue : SM83Regs Nat -> Nat .
+  eq smStackPairValue(Regs, 0) = smBC(Regs) .
+  eq smStackPairValue(Regs, 1) = smDE(Regs) .
+  eq smStackPairValue(Regs, 2) = smHL(Regs) .
+  eq smStackPairValue(Regs, 3) = smAF(Regs) .
+  eq smStackPairValue(Regs, Pair) = 0 [owise] .
+
+  op smStackPopRegs : SM83Regs Nat Nat -> SM83Regs .
+  eq smStackPopRegs(Regs, 0, Word) = smSetBC(Regs, Word) .
+  eq smStackPopRegs(Regs, 1, Word) = smSetDE(Regs, Word) .
+  eq smStackPopRegs(Regs, 2, Word) = smSetHL(Regs, Word) .
+  eq smStackPopRegs(Regs, 3, Word) = smSetAF(Regs, Word) .
+  eq smStackPopRegs(Regs, Pair, Word) = Regs [owise] .
+
   *** These opcodes already have dedicated rules below; all other legal
   *** opcodes are kept distinct from the generic base/CB semantics.
   op smSpecialOpcode : Nat -> Bool .
@@ -733,12 +767,14 @@ mod GBC-SM83-TRANSITION is
   eq smCbRam(Regs, RAM, Op) = RAM [owise] .
 
   ops smExecBase smExecCB smExecImmediate smExecImmediate16 smExecPair
-      smExecPairAlu smExecRst smUnsupportedOp smIllegalOp
-      smUnsupportedState smIllegalState : Nat -> SM83Phase [ctor] .
+      smExecPairAlu smExecRst smExecStackPush smExecStackPop
+      smUnsupportedOp smIllegalOp smUnsupportedState smIllegalState
+      : Nat -> SM83Phase [ctor] .
 
   ops dispatchIllegal dispatchBase dispatchSpecial dispatchImmediate
       dispatchImmediate16 dispatchPair dispatchPairAlu dispatchRst
-      dispatchUnsupported : -> SM83Dispatch [ctor] .
+      dispatchStackPush dispatchStackPop dispatchUnsupported
+      : -> SM83Dispatch [ctor] .
   op smDispatchClass : Nat -> SM83Dispatch .
   op smDispatchPhase : SM83Dispatch GBStr MBC1State SM83Cpu Nat
                     -> SM83Phase .
@@ -795,6 +831,10 @@ mod GBC-SM83-TRANSITION is
     if smPairAluSupported(Op) == true .
   ceq smDispatchClass(Op) = dispatchRst
     if smRstSupported(Op) == true .
+  ceq smDispatchClass(Op) = dispatchStackPush
+    if smStackPushSupported(Op) == true .
+  ceq smDispatchClass(Op) = dispatchStackPop
+    if smStackPopSupported(Op) == true .
   eq smDispatchClass(Op) = dispatchUnsupported [owise] .
 
   eq smDispatchPhase(dispatchIllegal, ROM, MBC, CPU, Op) =
@@ -813,6 +853,10 @@ mod GBC-SM83-TRANSITION is
      smExecPairAlu(Op) .
   eq smDispatchPhase(dispatchRst, ROM, MBC, CPU, Op) =
      smExecRst(Op) .
+  eq smDispatchPhase(dispatchStackPush, ROM, MBC, CPU, Op) =
+     smExecStackPush(Op) .
+  eq smDispatchPhase(dispatchStackPop, ROM, MBC, CPU, Op) =
+     smExecStackPop(Op) .
   eq smDispatchPhase(dispatchUnsupported, ROM, MBC, CPU, Op) =
      smUnsupportedOp(Op) .
 
@@ -1107,6 +1151,27 @@ mod GBC-SM83-TRANSITION is
        smCpu(smRstVector(Op), sd(SP, 2), Regs,
              IME, Halted, Stopped, IE, IF), smFetch,
        smStackPush(RAM, SP, smPcNext(PC, 1)))
+  [narrowing] .
+
+  rl [sm-stack-push-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecStackPush(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), sd(SP, 2), Regs,
+             IME, Halted, Stopped, IE, IF), smFetch,
+       smStackPush(RAM, SP,
+                   smStackPairValue(Regs, smPairIndex(Op))))
+  [narrowing] .
+
+  rl [sm-stack-pop-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecStackPop(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), (SP + 2) rem 65536,
+             smStackPopRegs(Regs, smPairIndex(Op), smStackPop(RAM, SP)),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
   [narrowing] .
 
   rl [sm-base-execute] :

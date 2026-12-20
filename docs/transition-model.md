@@ -31,13 +31,14 @@ The current regression snapshot is:
 | Suite | Result |
 |---|---:|
 | `tests/toolkit-tests.maude` | 626 `search` + 626 `vu-narrow` = 1,252 proof witnesses |
-| `tests/transition-proof-tests.maude` | 42 `search` + 41 `vu-narrow` = 83 proof witnesses |
+| `tests/transition-proof-tests.maude` | 46 `search` + 45 `vu-narrow` = 91 proof witnesses |
 | `tests/transition-counterexample-tests.maude` | 3 expected `No solution` results |
 
 The transition suite covers ground paths and symbolic projections for MBC1
 mapping, equation-based memory-map helpers, interrupt dispatch, selected control
-flow, generic base/CB groups, selected 16-bit pair operations, RST stack/vector
-behavior, and explicit unsupported/illegal classification.
+flow, generic base/CB groups, selected 16-bit pair operations, `PUSH/POP rr`
+with AF flag-nibble masking, RST stack/vector behavior, and explicit
+unsupported/illegal classification.
 
 ## Machine state
 
@@ -110,20 +111,20 @@ The CB rule covers all second-byte group shapes through common helpers:
 
 The current proof fixtures exercise a CB rotate, CB `BIT`, base and immediate
 `LD`, register and immediate ALU operations, `INC`, `DEC`, accumulator rotates,
-`LD HL,d16`, `INC BC`, `ADD HL,rr`, `RST 08`, and `RETI`. The PC model advances
-by one byte for a base or RST operation, by two bytes for an immediate or CB
-operation, and by three bytes for a 16-bit immediate load; this is not a timing
-model.
+`LD HL,d16`, `INC BC`, `ADD HL,rr`, `PUSH BC`, `POP BC`, `PUSH AF`, `POP AF`,
+`RST 08`, and `RETI`. The PC model advances by one byte for a base, stack, or
+RST operation, by two bytes for an immediate or CB operation, and by three bytes
+for a 16-bit immediate load; this is not a timing model.
 
 ### Dedicated and classified opcodes
 
 Selected dedicated rules remain separate from the generic groups, including
 `NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, conditional/unconditional `JP`, `CALL`,
 `RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, and `LD (a16),A`. Selected pair
-phases implement `LD BC/DE/HL/SP,d16`, `INC/DEC rr`, and `ADD HL,rr`; the RST
-phase pushes the return PC to bounded RAM and jumps to the fixed vector. These
-are selected fixtures, not a claim that all stack or pair instructions are
-complete.
+phases implement `LD BC/DE/HL/SP,d16`, `INC/DEC rr`, `ADD HL,rr`, and
+`PUSH/POP rr`; `POP AF` masks the lower flag nibble. The RST phase pushes the
+return PC to bounded RAM and jumps to the fixed vector. These are selected
+fixtures, not a claim that all stack or pair instructions are complete.
 
 An opcode not covered by a dedicated or generic rule is classified explicitly
 as `smUnsupportedState(opcode)`. Metadata-marked illegal opcodes enter
