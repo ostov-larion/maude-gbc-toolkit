@@ -31,9 +31,12 @@ MAUDE_LIB=. maude
 Maude> load gbc-cfg.maude .
 Maude> reduce sm83DisasmRange(parseHex("00 c3 50 01"), 0, 256, 1, 4) .
 
-# 4. Проверить bounded SM83/MBC1 transition layer отдельно
+# 4. Проверить compact GBImage source в Maude
 cd ..
 ulimit -s unlimited
+/home/user/maude-bin/maude -no-banner tests/rom-image-tests.maude
+
+# 5. Проверить bounded SM83/MBC1 transition layer отдельно
 /home/user/maude-bin/maude -no-banner maude/gbc-sm83-transition.maude
 ```
 
@@ -45,8 +48,11 @@ ulimit -s unlimited
 
 Для SM83-декодирования, explicit-entry CFG, xrefs, CPU-to-file mapping и
 MBC1 snapshot semantics см. [`docs/sm83.md`](docs/sm83.md) и
-[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Для
-исполняемых bounded-переходов CPU/MBC см. [`docs/transition-model.md`](docs/transition-model.md).
+[`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Для внешних
+ROM без разворачивания полного `GBStr` используйте `gbc-rom-image.maude` и
+`gbc-cfg-image.maude`: переданный `GBImage` материализует только малое окно
+байт, нужное текущей инструкции. Для исполняемых bounded-переходов
+CPU/MBC см. [`docs/transition-model.md`](docs/transition-model.md).
 Анализ всегда ограничен явными seeds, состояниями и диапазонами: линейный
 sample банка 2/3 не считается доказанным кодом, а глобальной эвристики
 code/data в toolkit нет. Актуальный список незавершённых возможностей —
@@ -76,6 +82,8 @@ gbc-toolkit/
 │   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
+│   ├── gbc-rom-image.maude  compact hex-backed ROM image source
+│   ├── gbc-cfg-image.maude  image-backed bounded CFG adapter
 │   ├── gbc-sm83-transition.maude
 │   │                         bounded SM83/MBC1 rewrite semantics
 │   └── gbc-dump.maude       bounded token/command dump helpers
@@ -87,6 +95,8 @@ gbc-toolkit/
     │                         59 search + 58 vu-narrow obligations
     ├── opcode-coverage-tests.maude
     │                         409 search + 409 vu-narrow obligations
+    ├── rom-image-tests.maude
+    │                         4 search + 4 vu-narrow obligations
     ├── transition-counterexample-tests.maude
     │                         3 expected no-solution checks
     ├── run-tests.sh         regression runner and warning/error checks
@@ -875,12 +885,13 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
   содержит 59 `search` и 58 `vu-narrow` bounded transition obligations —
   всего 117 witnesses. `tests/opcode-coverage-tests.maude` содержит 409
   `search` и 409 `vu-narrow` obligations: 20 inventory checks и 399
-  exhaustive generic-base/CB opcode witnesses. Counterexample suite содержит
-  3 ожидаемых `No solution`. В последней полной проверке warnings и fatal
-  errors — 0.
-* Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG и
-  transition modules загружаются в проверенном workflow; transition layer
-  остаётся отдельной частичной `mod`/`rl` моделью.
+  exhaustive generic-base/CB opcode witnesses. `tests/rom-image-tests.maude`
+  добавляет 4 `search` и 4 `vu-narrow` compact-image/CFG checks.
+  Counterexample suite содержит 3 ожидаемых `No solution`. В последней полной
+  проверке warnings и fatal errors — 0.
+* Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG,
+  compact-image и transition modules загружаются в проверенном workflow;
+  transition layer остаётся отдельной частичной `mod`/`rl` моделью.
 * Независимый `tests/tetris-header.sh` для внешнего Tetris DX ROM проходит все
   24 header/full-image/2bpp reachability proof witnesses (12 with each
   concrete `search` and `vu-narrow`).

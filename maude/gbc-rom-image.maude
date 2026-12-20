@@ -1,0 +1,100 @@
+******************************************************************************
+***
+***  GBC TOOLKIT -- gbc-rom-image.maude
+***
+***  Compact immutable ROM source for bounded decoding/CFG.
+***
+***  GBStr is intentionally retained for small equational helpers and proof
+***  fixtures.  GBImage stores a normalized hexadecimal String instead: byte
+***  lookup is O(1)-shaped over the compact source and never constructs a
+***  full recursive GBStr for the image.  Use gbImageFromHex for input that may
+***  contain spaces, tabs, newlines, or ':' separators.
+***
+***  The representation is a source for analysis, not a binary-file loader.
+***  A caller can generate a Maude String literal from an external ROM without
+***  expanding the ROM into p(0) ∙ p(1) ∙ ... at load time.
+******************************************************************************
+
+load gbc-core.maude .
+
+fmod GBC-ROM-IMAGE is
+  protecting GBC-CORE .
+
+  sort GBImage .
+
+  *** The String is normalized by gbImageFromHex; gbImage itself is the
+  *** low-level constructor and expects an even-length contiguous hex string.
+  op gbImage : String -> GBImage [ctor] .
+  op gbImageFromHex : String -> GBImage .
+  op gbImageHex : GBImage -> String .
+  eq gbImageHex(gbImage(Hex)) = Hex .
+
+  vars Hex Tail : String .
+  vars Offset Count : Nat .
+  var C : Char .
+  var Image : GBImage .
+  var Bank : Nat .
+
+  *** Remove presentation separators before storing the image.  Invalid
+  *** non-separator characters are retained so gbImageValid can reject them.
+  op gbImageCompact : String -> String .
+  eq gbImageCompact(Hex) =
+     if length(Hex) == 0 then ""
+     else if isHexChar(substr(Hex, 0, 1))
+          then substr(Hex, 0, 1)
+               + gbImageCompact(substr(Hex, 1, length(Hex)))
+          else if substr(Hex, 0, 1) == " "
+               or substr(Hex, 0, 1) == char(9)
+               or substr(Hex, 0, 1) == char(10)
+               or substr(Hex, 0, 1) == ":"
+               then gbImageCompact(substr(Hex, 1, length(Hex)))
+               else substr(Hex, 0, 1)
+                    + gbImageCompact(substr(Hex, 1, length(Hex)))
+               fi
+          fi
+     fi .
+
+  eq gbImageFromHex(Hex) = gbImage(gbImageCompact(Hex)) .
+
+  op gbImageHexChars : String -> Bool .
+  eq gbImageHexChars(Hex) =
+     if length(Hex) == 0 then true
+     else isHexChar(substr(Hex, 0, 1))
+          and gbImageHexChars(substr(Hex, 1, length(Hex)))
+     fi .
+
+  op gbImageValid : GBImage -> Bool .
+  eq gbImageValid(gbImage(Hex)) =
+     (length(Hex) rem 2 == 0) and gbImageHexChars(Hex) .
+
+  op gbImageLen : GBImage -> Nat .
+  eq gbImageLen(gbImage(Hex)) = length(Hex) quo 2 .
+
+  *** Out-of-range reads return zero, matching the existing GBStr byte-read
+  *** convention.  Validity is a separate O(n) check; it is deliberately not
+  *** repeated for every random-access byte lookup.
+  op gbImageAt : GBImage Nat -> Nat .
+  ceq gbImageAt(gbImage(Hex), Offset) =
+      hexVal(substr(Hex, Offset * 2, 1)) * 16
+      + hexVal(substr(Hex, Offset * 2 + 1, 1))
+    if Offset < gbImageLen(gbImage(Hex)) .
+  eq gbImageAt(gbImage(Hex), Offset) = 0 [owise] .
+
+  op gbImageWordLE : GBImage Nat -> Nat .
+  eq gbImageWordLE(Image, Offset) =
+     gbImageAt(Image, Offset) + 256 * gbImageAt(Image, Offset + 1) .
+
+  *** Materialize only a requested small decoder window.  This is the sole
+  *** GBStr conversion used by the image-backed decoder.
+  op gbImageBytes : GBImage Nat Nat -> GBStr .
+  eq gbImageBytes(Image, Offset, 0) = eps .
+  ceq gbImageBytes(Image, Offset, Count) =
+      p(gbImageAt(Image, Offset))
+      ∙ gbImageBytes(Image, Offset + 1, sd(Count, 1))
+    if Count > 0 and Offset < gbImageLen(Image) .
+  eq gbImageBytes(Image, Offset, Count) = eps [owise] .
+
+  op gbImageBank : GBImage Nat -> GBStr .
+  eq gbImageBank(Image, Bank) = gbImageBytes(Image, Bank * 16384, 16384) .
+
+endfm

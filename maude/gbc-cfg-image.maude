@@ -1,0 +1,229 @@
+******************************************************************************
+***
+***  GBC TOOLKIT -- gbc-cfg-image.maude
+***
+***  Image-backed variant of the explicit-entry SM83 CFG.
+***
+***  It reuses the decoder/specification and edge/result sorts from
+***  gbc-cfg.maude, but reads only the small instruction window needed at each
+***  worklist entry.  It therefore does not materialize the complete ROM as a
+***  GBStr during analysis.
+******************************************************************************
+
+load gbc-cfg.maude .
+load gbc-rom-image.maude .
+
+fmod GBC-CFG-IMAGE is
+  protecting GBC-CFG .
+  protecting GBC-ROM-IMAGE .
+
+  vars Image : GBImage .
+  vars File Cpu Bank TargetCpu TargetBank TargetFile Limit Budget : Nat .
+  vars Source DestCpu DestBank Len Target RB RAMB EN : Nat .
+  vars Name Kind : String .
+  var Instr : SM83Instr .
+  var Bytes : GBStr .
+  var Spec : SM83Spec .
+  var Flow : SM83Flow .
+  var Style : SM83Operand .
+  var Result : SM83AddrResult .
+  var State : MBCState .
+  var Edges RestEdges : SM83Edges .
+  var Entry RestEntries Entries : SM83Entries .
+  var MbcEntries RestMbcEntries : SM83MbcEntries .
+  var Seen : SM83Seen .
+  var Code Rest : SM83Code .
+
+  *** ==================================================================
+  *** 1. Image-backed byte access and decoder adapter
+  *** ==================================================================
+  op sm83ImageCpuToFile : GBImage Nat Nat -> SM83AddrResult .
+  ceq sm83ImageCpuToFile(Image, Cpu, Bank) = smAddrOk(Cpu)
+     if Cpu < 16384 /\ Cpu < gbImageLen(Image) .
+  ceq sm83ImageCpuToFile(Image, Cpu, Bank) =
+     smAddrOk(Bank * 16384 + sd(Cpu, 16384))
+     if Cpu >= 16384 /\ Cpu < 32768 /\
+        Bank * 16384 + sd(Cpu, 16384) < gbImageLen(Image) .
+  eq sm83ImageCpuToFile(Image, Cpu, Bank) = smAddrBad [owise] .
+
+  op sm83ImageSpecAt : GBImage Nat -> SM83Spec .
+  eq sm83ImageSpecAt(Image, File) =
+     smSpecAt(gbImageBytes(Image, File, 3), 0) .
+
+  op sm83ImageDecodeOne : GBImage Nat Nat Nat -> SM83Instr .
+  eq sm83ImageDecodeOne(Image, File, Cpu, Bank) =
+     smInstr(File, Cpu, Bank,
+       gbImageBytes(Image, File,
+         smSpecLength(sm83ImageSpecAt(Image, File))),
+       sm83ImageSpecAt(Image, File)) .
+
+  *** ==================================================================
+  *** 2. Image-backed edge construction
+  *** ==================================================================
+  op sm83ImageInstrTargetCpu : SM83Instr -> Nat .
+  eq sm83ImageInstrTargetCpu(smInstr(File, Cpu, Bank, Bytes,
+                                    smSpec(Name, Len, Flow, smA16, Target))) =
+     rdLE16(Bytes, 1) .
+  eq sm83ImageInstrTargetCpu(smInstr(File, Cpu, Bank, Bytes,
+                                    smSpec(Name, Len, Flow, smR8, Target))) =
+     smRelTarget(at(Bytes, 1), Cpu, Len) .
+  eq sm83ImageInstrTargetCpu(smInstr(File, Cpu, Bank, Bytes,
+                                    smSpec(Name, Len, Flow, smRst, Target))) = Target .
+  eq sm83ImageInstrTargetCpu(Instr) = 0 [owise] .
+
+  op sm83ImageEdgeTarget : GBImage SM83Instr Nat Nat String -> SM83Edges .
+  eq sm83ImageEdgeTarget(Image,
+                         smInstr(File, Cpu, Bank, Bytes, Spec),
+                         TargetCpu, TargetBank, Kind) =
+     sm83ImageEdgeTargetResult(File, Image, TargetCpu, TargetBank,
+       sm83ImageCpuToFile(Image, TargetCpu, TargetBank), Kind) .
+
+  op sm83ImageEdgeTargetResult : Nat GBImage Nat Nat SM83AddrResult String
+                                -> SM83Edges .
+  eq sm83ImageEdgeTargetResult(Source, Image, Cpu, Bank,
+                               smAddrOk(File), Kind) =
+     smEdge(Source, File, Cpu, Bank, Kind) .
+  eq sm83ImageEdgeTargetResult(Source, Image, Cpu, Bank,
+                               smAddrBad, Kind) =
+     smInvalidEdge(Source, Cpu, Kind) .
+
+  op sm83ImageEdgeFall : GBImage SM83Instr String -> SM83Edges .
+  eq sm83ImageEdgeFall(Image,
+                       smInstr(Source, Cpu, Bank, Bytes, Spec), Kind) =
+     sm83ImageEdgeTarget(Image,
+       smInstr(Source, Cpu, Bank, Bytes, Spec),
+       Cpu + gbLen(Bytes), Bank, Kind) .
+
+  op sm83ImageInstrEdges : GBImage SM83Instr -> SM83Edges .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smFall, Style, Target))) =
+     sm83ImageEdgeFall(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smFall, Style, Target)),
+       "fallthrough") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smBranch, Style, Target))) =
+     sm83ImageEdgeTarget(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smBranch, Style, Target)),
+       sm83ImageInstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smBranch, Style, Target))),
+       Bank, "branch") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCondBranch, Style, Target))) =
+     sm83ImageEdgeTarget(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondBranch, Style, Target)),
+       sm83ImageInstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondBranch, Style, Target))),
+       Bank, "branch-conditional") smEdgeCat
+     sm83ImageEdgeFall(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondBranch, Style, Target)),
+       "fallthrough") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCall, Style, Target))) =
+     sm83ImageEdgeTarget(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCall, Style, Target)),
+       sm83ImageInstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCall, Style, Target))),
+       Bank, "call") smEdgeCat
+     sm83ImageEdgeFall(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCall, Style, Target)),
+       "fallthrough") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCondCall, Style, Target))) =
+     sm83ImageEdgeTarget(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondCall, Style, Target)),
+       sm83ImageInstrTargetCpu(smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondCall, Style, Target))),
+       Bank, "call-conditional") smEdgeCat
+     sm83ImageEdgeFall(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smCondCall, Style, Target)),
+       "fallthrough") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smRestart, smRst, Target))) =
+     sm83ImageEdgeTarget(Image,
+       smInstr(Source, Cpu, Bank, Bytes,
+               smSpec(Name, Len, smRestart, smRst, Target)),
+       Target, 0, "restart") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smDynamic, Style, Target))) =
+     smUnknownEdge(Source, "dynamic") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smIllegal, Style, Target))) =
+     smUnknownEdge(Source, "illegal") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smStop, Style, Target))) = smEdgeNil .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smReturn, Style, Target))) =
+     smUnknownEdge(Source, "return") .
+  eq sm83ImageInstrEdges(Image,
+      smInstr(Source, Cpu, Bank, Bytes,
+              smSpec(Name, Len, smCondReturn, Style, Target))) =
+     smUnknownEdge(Source, "return-conditional") .
+
+  *** ==================================================================
+  *** 3. Image-backed explicit-entry worklist
+  *** ==================================================================
+  op smImageExplore : GBImage SM83Entries SM83Seen SM83Code SM83Edges Nat
+                    -> SM83Analysis .
+  eq smImageExplore(Image, smEntryNil, Seen, Code, Edges, Budget) =
+     smAnalysis(smCodeReverse(Code, smNil), Edges, Seen) .
+  eq smImageExplore(Image, Entry smEntryCat RestEntries,
+                    Seen, Code, Edges, 0) =
+     smAnalysis(smCodeReverse(Code, smNil), Edges, Seen) .
+  eq smImageExplore(Image,
+                    smEntry(File, Cpu, Bank) smEntryCat RestEntries,
+                    Seen, Code, Edges, Budget) =
+     if File >= gbImageLen(Image) or smSeenHas(File, Cpu, Bank, Seen) then
+       smImageExplore(Image, RestEntries, Seen, Code, Edges, Budget)
+     else
+       smImageExplore(Image,
+         smEdgesEntries(sm83ImageInstrEdges(Image,
+           sm83ImageDecodeOne(Image, File, Cpu, Bank))) smEntryCat RestEntries,
+         smSeen(File, Cpu, Bank, Seen),
+         sm83ImageDecodeOne(Image, File, Cpu, Bank) smcat Code,
+         sm83ImageInstrEdges(Image,
+           sm83ImageDecodeOne(Image, File, Cpu, Bank)) smEdgeCat Edges,
+         sd(Budget, 1))
+     fi .
+
+  op sm83ImageAnalyze : GBImage Nat Nat Nat Nat -> SM83Analysis .
+  eq sm83ImageAnalyze(Image, File, Cpu, Bank, Budget) =
+     smImageExplore(Image,
+       smEntry(File, Cpu, Bank) smEntryCat smEntryNil,
+       smSeenNil, smNil, smEdgeNil, Budget) .
+
+  op sm83ImageAnalyzeEntries : GBImage SM83Entries Nat -> SM83Analysis .
+  eq sm83ImageAnalyzeEntries(Image, Entries, Budget) =
+     smImageExplore(Image, Entries, smSeenNil, smNil, smEdgeNil, Budget) .
+
+  op sm83ImageMbcAnalyze : GBImage Nat Nat MBCState Nat -> SM83Analysis .
+  eq sm83ImageMbcAnalyze(Image, File, Cpu, State, Budget) =
+     sm83ImageAnalyze(Image, File, Cpu, sm83MbcBank(State), Budget) .
+
+  op sm83ImageMbcAnalyzeEntries : GBImage SM83MbcEntries Nat -> SM83Analysis .
+  eq sm83ImageMbcAnalyzeEntries(Image, MbcEntries, Budget) =
+     sm83ImageAnalyzeEntries(Image,
+       smMbcEntriesToEntries(MbcEntries), Budget) .
+
+  op sm83ImageAnalysisTsv : SM83Analysis -> String .
+  eq sm83ImageAnalysisTsv(smAnalysis(Code, Edges, Seen)) =
+     sm83CodeTsv(Code) + smEdgeTsv(Edges) .
+
+endfm

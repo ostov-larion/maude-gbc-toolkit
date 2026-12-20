@@ -69,6 +69,8 @@ inferred from bytes.
 | `gbc-music.maude` | APU events, notes and MIDI baseline |
 | `gbc-music-profile.maude` | explicit engine command tables, rows, layouts and compression |
 | `gbc-font.maude` | BDF/PSF/raw font parsing and tile insertion |
+| `gbc-rom-image.maude` | compact hexadecimal ROM source with bounded byte windows |
+| `gbc-cfg-image.maude` | image-backed explicit-entry CFG adapter |
 
 Music and graphics profiles are intentionally explicit. A byte pattern that
 resembles a note, pointer, or compressed stream does not select a profile.
@@ -159,8 +161,9 @@ obligations. Each former ground assertion is a pair of proof queries:
 concrete BFS `search` and direct term-to-term `vu-narrow`. Additional symbolic
 projection/branch obligations cover variable-bearing invariants. The runner
 executes 626 functional queries in each mode, 59 transition `search` plus 58
-transition `vu-narrow` obligations, and 409 opcode-coverage queries in each
-mode. The counterexample suite adds three expected no-solution checks.
+transition `vu-narrow` obligations, 409 opcode-coverage queries in each mode,
+and 4 compact-image `search` plus 4 compact-image `vu-narrow` obligations. The
+counterexample suite adds three expected no-solution checks.
 `tests/run-tests.sh` rejects:
 
 - missing proof witnesses;

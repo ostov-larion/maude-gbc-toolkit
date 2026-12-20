@@ -24,6 +24,19 @@ cd /home/user/maude-gbc-toolkit/maude
 /home/user/maude-bin/maude gbc-cfg.maude
 ```
 
+### Compact external-ROM source
+
+The legacy `GBStr` API remains useful for small fixtures, but it expands a ROM
+as a recursive byte term and is not the preferred source for a full image.
+`gbc-rom-image.maude` stores a normalized hexadecimal `String` inside
+`GBImage`; `gbc-cfg-image.maude` materializes only the few bytes needed by the
+current decoder step. A probe can define `romImage : -> GBImage` with
+`gbImage("...")` or `gbImageFromHex("...")`, then use
+`gbImageLen(romImage)`, `sm83ImageDecodeOne(romImage, file, cpu, bank)`, and
+`sm83ImageAnalyze(romImage, file, cpu, bank, budget)`. The image source removes
+the full-ROM `GBStr` expansion from the CFG path, but analysis is still bounded,
+requires explicit entries, and does not infer code/data or dynamic MBC states.
+
 `gbc-cfg.maude` loads the SM83, banked, header, core, bits and standard-library
 dependencies. The conceptual dependency order is listed below; the exact
 `load` graph in the module files is the source of truth. Loading a higher-level
@@ -40,6 +53,7 @@ gbc-core
   -> gbc-header / gbc-banked
   -> gbc-sm83
   -> gbc-cfg
+  -> gbc-rom-image -> gbc-cfg-image
   -> gbc-sm83-transition (separate `mod`/`rl` layer when state execution is needed)
   -> optional text, graphics, font, music, or game profile
 ```
@@ -147,8 +161,9 @@ concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
 for 1,252 proof witnesses. The transition suite adds 59 `search` and 58
 `vu-narrow` bounded obligations, for 117 additional witnesses. The opcode
 coverage suite adds 409 queries in each mode, including 20 inventory checks and
-399 generic-base/CB dispatch witnesses. The separate counterexample suite
-expects three `No solution` results. The validated full run has no unexpected
+399 generic-base/CB dispatch witnesses. The image suite adds 4 queries in each
+mode for compact image access and image-backed CFG. The separate counterexample
+suite expects three `No solution` results. The validated full run has no unexpected
 no-solution obligations, warnings, or fatal errors. Treat these counts as a
 snapshot of the current suite, not as a universal guarantee after local edits.
 

@@ -96,12 +96,15 @@ run_suite transition-proof-tests.maude
 TRANSITION_STATUS=$?
 run_suite opcode-coverage-tests.maude
 COVERAGE_STATUS=$?
+run_suite rom-image-tests.maude
+IMAGE_STATUS=$?
 run_suite transition-counterexample-tests.maude 1
 COUNTEREXAMPLE_STATUS=$?
 
 if [ "$LEGACY_STATUS" -ne 0 ] || \
    [ "$TRANSITION_STATUS" -ne 0 ] || \
    [ "$COVERAGE_STATUS" -ne 0 ] || \
+   [ "$IMAGE_STATUS" -ne 0 ] || \
    [ "$COUNTEREXAMPLE_STATUS" -ne 0 ]; then
   exit 1
 fi
