@@ -10,9 +10,10 @@ below define the analysis model and the reproducible workflows.
 2. [SM83 disassembler and bank-aware CFG](sm83.md)
 3. [Bounded SM83/MBC1 transition model](transition-model.md)
 4. [Raw-ROM analysis workflow](rom-analysis-workflow.md)
-5. [Tetris DX initial triage](tetris-dx-initial-analysis.md)
-6. [Music profile research](gbc-music-profile-research.md)
-7. [TODO and coverage ledger](../TODO.md)
+5. [BDF-guided font discovery](font-scan.md)
+6. [Tetris DX initial triage](tetris-dx-initial-analysis.md)
+7. [Music profile research](gbc-music-profile-research.md)
+8. [TODO and coverage ledger](../TODO.md)
 
 ## Scope and terminology
 
@@ -56,8 +57,8 @@ tests/run-tests.sh /home/user/maude-bin/maude
 ```
 
 The first command runs the repository regression suite, including the
-functional suite, bounded transition proofs, expected counterexamples, and the
-native Maude `FILE` binary-ROM loader checks. The second is an independent
+functional suite, bounded transition proofs, expected counterexamples, BDF
+font-scan fixtures, and the native Maude `FILE` binary-ROM loader checks. The second is an independent
 full-image/header probe for the attached Tetris DX image; the ROM is
 intentionally not stored in the repository.
 

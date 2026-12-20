@@ -3,6 +3,7 @@
 ******************************************************************************
 
 load ../maude/gbc-rom-report.maude .
+load ../maude/gbc-font-scan.maude .
 
 mod ROM-IMAGE-PROOF is
   including GBC-ROM-REPORT .
@@ -140,3 +141,113 @@ search [1,1] in ROM-IMAGE-PROOF : goal(truncatedImageChecks) =>* proved .
 vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(truncatedImageChecks) =>* proved .
 search [1,1] in ROM-IMAGE-PROOF : goal(reportCompositionChecks) =>* proved .
 vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(reportCompositionChecks) =>* proved .
+
+*** ------------------------------------------------------------------
+*** BDF-guided font classifier and contiguous-region regression tests.
+*** ------------------------------------------------------------------
+mod FONT-SCAN-TEST is
+  including GBC-FONT-SCAN .
+
+  sort ProofState .
+  op goal : Bool -> ProofState [ctor] .
+  op proved : -> ProofState [ctor] .
+  rl [goal-true] : goal(true) => proved [narrowing] .
+
+  *** Two non-blank 8x8 glyphs, A and B, plus a blank space glyph.
+  *** Mode 0 keeps the original 8-row layout; blank references are ignored.
+  op scanBdf : -> String .
+  eq scanBdf =
+    "STARTFONT 2.1\n" +
+    "STARTCHAR SPACE\nENCODING 32\nBBX 8 8 0 0\nBITMAP\n" +
+    "00\n00\n00\n00\n00\n00\n00\n00\nENDCHAR\n" +
+    "STARTCHAR A\nENCODING 65\nBBX 8 8 0 0\nBITMAP\n" +
+    "00\n18\n24\n42\n42\n7E\n42\n42\nENDCHAR\n" +
+    "STARTCHAR B\nENCODING 66\nBBX 8 8 0 0\nBITMAP\n" +
+    "00\n7C\n42\n42\n7C\n42\n42\n7C\nENDCHAR\nENDFONT\n" .
+
+  op scanSet : -> GSet .
+  eq scanSet = bdfParse(scanBdf) .
+  op scanTiles : -> GBStr .
+  eq scanTiles = fontTiles(scanSet, 65, 2, 1) .
+
+  *** Two adjacent font tiles at file offset 32, surrounded by zero data.
+  op scanRom : -> GBStr .
+  eq scanRom = replace(zeros(160), 32, 32, scanTiles) .
+  op twoRegionRom : -> GBStr .
+  eq twoRegionRom =
+     replace(replace(zeros(160), 32, 32, scanTiles), 96, 32, scanTiles) .
+
+  op expectedMatches : -> FontMatchList .
+  eq expectedMatches =
+     fsMatchCons(fsMatch(32, fsClass(65, 100)),
+       fsMatchCons(fsMatch(48, fsClass(66, 100)), fsMatchNil)) .
+  op expectedRegion : -> FontRegionList .
+  eq expectedRegion = fsRegionCons(fsRegion(32, 2, 200), fsRegionNil) .
+  op expectedRegions : -> FontRegionList .
+  eq expectedRegions =
+     fsRegionCons(fsRegion(32, 2, 200),
+       fsRegionCons(fsRegion(96, 2, 200), fsRegionNil)) .
+
+  op matchChecks : -> Bool .
+  eq matchChecks =
+     fontRefCount(fontReferences(scanBdf, 0)) == 2
+     and fontScanMatches(scanRom, scanBdf, 0, 160, 16, 100, 0)
+         == expectedMatches .
+
+  op regionChecks : -> Bool .
+  eq regionChecks =
+     fontScan(scanRom, scanBdf, 0, 160, 16, 100, 2, 0) == expectedRegion
+     and fontScan(twoRegionRom, scanBdf, 0, 160, 16, 100, 2, 0)
+         == expectedRegions
+     and fontScan(zeros(128), scanBdf, 0, 128, 16, 100, 1, 0)
+         == fsRegionNil .
+
+  *** One flipped ink pixel leaves a 98% nearest-neighbor match.  Ink 3
+  *** has the same ORed mask as ink 1 and must classify identically.
+  op noisyTile : -> GBStr .
+  eq noisyTile =
+     parseHex("00 00 19 00 24 00 42 00 42 00 7e 00 42 00 42 00") .
+  op classifierChecks : -> Bool .
+  eq classifierChecks =
+     fontClassify(noisyTile, fontReferences(scanBdf, 0), 90)
+        == fsClass(65, 98)
+     and fontClassifyBdf(noisyTile, scanBdf, 90, 0) == fsClass(65, 98)
+     and fontClassify(fontTiles(scanSet, 65, 1, 3),
+                      fontReferences(scanBdf, 0), 100) == fsClass(65, 100)
+     and fontClassify(zeros(16), fontReferences(scanBdf, 0), 100)
+         == fsNoClass
+     and fontClassify(zeros(16), fontReferences(scanBdf, 0), 0)
+         == fsNoClass .
+
+  op scanImage : -> GBImage .
+  eq scanImage = gbImageFromHex(dump(scanRom)) .
+  op imageChecks : -> Bool .
+  eq imageChecks =
+     fontScanMatchesImage(scanImage, scanBdf, 0, 160, 16, 100, 0)
+        == expectedMatches
+     and fontScanImage(scanImage, scanBdf, 0, 160, 16, 100, 2, 0)
+        == fontScan(scanRom, scanBdf, 0, 160, 16, 100, 2, 0)
+     and fontScanReportImage(scanImage, scanBdf, 0, 160, 16, 100, 2, 0)
+        == fontScanReport(scanRom, scanBdf, 0, 160, 16, 100, 2, 0) .
+
+  op reportChecks : -> Bool .
+  eq reportChecks =
+     fontScanReport(scanRom, scanBdf, 0, 160, 16, 100, 2, 0) ==
+       "== FONT MATCHES ==\n" +
+       "0x00000020\t65\t100\n" +
+       "0x00000030\t66\t100\n" +
+       "== FONT REGIONS min=2 ==\n" +
+       "0x00000020\t0x00000040\t2\t100\n" .
+
+endm
+
+search [1,1] in FONT-SCAN-TEST : goal(matchChecks) =>* proved .
+vu-narrow [1,1] in FONT-SCAN-TEST : goal(matchChecks) =>* proved .
+search [1,1] in FONT-SCAN-TEST : goal(regionChecks) =>* proved .
+vu-narrow [1,1] in FONT-SCAN-TEST : goal(regionChecks) =>* proved .
+search [1,1] in FONT-SCAN-TEST : goal(classifierChecks) =>* proved .
+vu-narrow [1,1] in FONT-SCAN-TEST : goal(classifierChecks) =>* proved .
+search [1,1] in FONT-SCAN-TEST : goal(imageChecks) =>* proved .
+vu-narrow [1,1] in FONT-SCAN-TEST : goal(imageChecks) =>* proved .
+search [1,1] in FONT-SCAN-TEST : goal(reportChecks) =>* proved .
+vu-narrow [1,1] in FONT-SCAN-TEST : goal(reportChecks) =>* proved .
