@@ -79,7 +79,6 @@ gbc-toolkit/
 │   ├── gbc-sm83-transition.maude
 │   │                         bounded SM83/MBC1 rewrite semantics
 │   └── gbc-dump.maude       bounded token/command dump helpers
-├── data/fonts/              sample BDF, PSF and raw font inputs
 ├── docs/                    architecture, workflows, CFG, ROM and transition notes
 ├── TODO.md                 capability ledger and completion criteria
 └── tests/
@@ -718,7 +717,7 @@ gsAdapt(S, mode)   --- применить режим ко всему набор�
 | 3 | как есть + жирный |
 | 4 | обрезка пустых строк и прижатие к верху 8×8 |
 
-Пример (глиф `!` из `data/fonts/test-mini.bdf`, режим 4):
+Пример (глиф `!` из inline BDF fixture, режим 4):
 
 ```
 ...##...
@@ -774,24 +773,15 @@ gsArt(S, code)          --- арт глифа по коду
 
 ### Образцы шрифтов
 
-В `data/fonts/` лежат небольшие образцы для тестов и ручных опытов:
-
-| файл | формат | происхождение |
-|------|--------|---------------|
-| `test-mini.bdf` | BDF, 3 глифа 8×8 | собственный мини-файл для тестов |
-| `spleen-5x8.bdf` | BDF, 192 глифа | fcambus/spleen (BSD-2-Clause) |
-| `VGA8.F16` | сырой 8×16, 256 глифов | viler-int10h/vga-text-mode-fonts (PC-IBM BIOS) |
-| `vdu.8x16.psf` | PSF1 8×16, 256 глифов | vt887/vdu-8x16-psf |
-
-Внешний Python-скрипт удалён; представленные ранее результаты внешней сверки необходимо воспроизвести независимым эталоном.
+Внешние BDF/PSF/raw-файлы шрифтов не входят в репозиторий. Модуль
+`gbc-font.maude` принимает данные, переданные вызывающим кодом; regression
+fixtures используют небольшой BDF, заданный inline в `tests/toolkit-tests.maude`.
 
 ### Сверка с внешними эталонами
 
-* `spleen-5x8.bdf` → `bdfParse` даёт 192 глифа; арты `A`, `!`, `@`
-  совпадают с рендером PIL 13.0.0 из того же BDF.
-* Ранее заявленное сравнение тайлов с внешней реализацией сейчас не воспроизводится в этом репозитории.
-* `VGA8.F16` через `rawGlyphs(RAW, 8, 16, 0, 256)` и `vdu.8x16.psf`
-  через `psf1Glyphs` дают по 256 глифов, арт `A` верный.
+Внешние шрифтовые образцы и результаты их сверки намеренно не хранятся в
+репозитории. При необходимости такую сверку следует запускать с локальным
+входным файлом и независимым эталоном.
 * `tile2FromGlyph(G, ink)` для `ink = 1, 2, 3` даёт номера цветов
   1, 2, 3 при чтении через `tilePixel` из `gbc-gfx.maude`.
 
