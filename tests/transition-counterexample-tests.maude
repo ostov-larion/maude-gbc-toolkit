@@ -1,0 +1,47 @@
+******************************************************************************
+*** GBC TOOLKIT -- bounded counterexample searches
+***
+*** These are intentional no-solution obligations: from valid bounded initial
+*** states, no transition path may reach either explicit bad observer.
+******************************************************************************
+
+load ../maude/gbc-sm83-transition.maude .
+
+fmod COUNTEREXAMPLE-FIXTURES is
+  protecting GBC-CFG .
+  op cxRom : -> GBStr .
+  eq cxRom = parseHex("00 c3 06 00 00 00 3e 42") .
+  op cxWriteRom : -> GBStr .
+  eq cxWriteRom = parseHex("ea 00 20") .
+endfm
+
+mod TRANSITION-COUNTEREXAMPLE is
+  including GBC-SM83-TRANSITION .
+  including COUNTEREXAMPLE-FIXTURES .
+
+  sort CounterState .
+  subsort SM83Machine < CounterState .
+  vars ROM RAM : GBStr .
+  var MBC : MBC1State .
+  var CPU : SM83Cpu .
+  var Phase : SM83Phase .
+
+  op badMbc : -> CounterState [ctor] .
+  op badCpu : -> CounterState [ctor] .
+
+  crl [bad-mbc-observer] :
+     smMachine(ROM, MBC, CPU, Phase, RAM) => badMbc
+    if mbc1Valid(MBC) == false .
+  crl [bad-cpu-observer] :
+     smMachine(ROM, MBC, CPU, Phase, RAM) => badCpu
+    if smCpuValid(CPU) == false .
+endm
+
+*** If either query starts producing a solution, it is a concrete bounded
+*** counterexample and the regression runner reports the failing path.
+search [1,8] in TRANSITION-COUNTEREXAMPLE :
+  smStart(cxRom, 0, 16) =>* badMbc .
+search [1,8] in TRANSITION-COUNTEREXAMPLE :
+  smStart(cxRom, 0, 16) =>* badCpu .
+search [1,8] in TRANSITION-COUNTEREXAMPLE :
+  smStart(cxWriteRom, 0, 16) =>* badMbc .

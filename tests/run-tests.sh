@@ -2,10 +2,10 @@
 # ---------------------------------------------------------------------------
 #  GBC TOOLKIT -- proof-suite runner
 #
-#  The acceptance suite is intentionally made of Maude search commands, not
-#  reduce assertions.  Each obligation must reach `proved` once through:
-#    * concrete breadth-first `search`;
-#    * variant-based `vu-narrow`.
+#  The acceptance suites are intentionally made of Maude search commands, not
+#  reduce assertions. Positive obligations must reach `proved` or their named
+#  good observer; counterexample obligations must report `No solution` within
+#  their explicit bounded search.
 #
 #  Usage:
 #      tests/run-tests.sh [path-to-maude]
@@ -24,45 +24,82 @@ fi
 # ROM-sized equational normalization can exceed Maude's default stack.
 ulimit -s unlimited 2>/dev/null || true
 
-OUT="$(cd "$SCRIPT_DIR" && MAUDE_LIB="$SCRIPT_DIR/../maude" \
-        "$MAUDE_BIN" toolkit-tests.maude 2>&1)"
-STATUS=$?
+run_suite() {
+  local suite="$1"
+  local expect_no_solution="${2:-0}"
+  local out status expected_search expected_narrow expected solutions no_solution
+  local extra_solutions warn fatal
 
-EXPECTED_SEARCH=$(grep -c '^search ' "$SCRIPT_DIR/toolkit-tests.maude")
-EXPECTED_NARROW=$(grep -c '^vu-narrow ' "$SCRIPT_DIR/toolkit-tests.maude")
-EXPECTED=$((EXPECTED_SEARCH + EXPECTED_NARROW))
-SOLUTIONS=$(printf '%s\n' "$OUT" | grep -c '^Solution 1' || true)
-NO_SOLUTION=$(printf '%s\n' "$OUT" | grep -c '^No solution' || true)
-EXTRA_SOLUTIONS=$(printf '%s\n' "$OUT" | grep -cE '^Solution [2-9][0-9]*' || true)
-WARN=$(printf '%s\n' "$OUT" | grep -c 'Warning' || true)
-FATAL=$(printf '%s\n' "$OUT" | grep -cE 'Fatal error|stack overflow' || true)
+  out="$(cd "$SCRIPT_DIR" && MAUDE_LIB="$SCRIPT_DIR/../maude" \
+          "$MAUDE_BIN" "$suite" 2>&1)"
+  status=$?
 
-printf '%s\n' '----------------------------------------------------------'
-printf '%s\n' '  GBC toolkit: search/vu-narrow proof suite'
-printf '%s\n' '----------------------------------------------------------'
-printf '  search obligations:       %s\n' "$EXPECTED_SEARCH"
-printf '  vu-narrow obligations:    %s\n' "$EXPECTED_NARROW"
-printf '  expected proof witnesses: %s\n' "$EXPECTED"
-printf '  reached `proved`:         %s\n' "$SOLUTIONS"
-printf '  no-solution obligations:  %s\n' "$NO_SOLUTION"
-printf '  extra solutions:          %s\n' "$EXTRA_SOLUTIONS"
-printf '  warnings:                 %s\n' "$WARN"
-printf '  fatal errors:             %s\n' "$FATAL"
-printf '%s\n' '----------------------------------------------------------'
+  expected_search=$(grep -c '^search ' "$SCRIPT_DIR/$suite")
+  expected_narrow=$(grep -c '^vu-narrow ' "$SCRIPT_DIR/$suite")
+  expected=$((expected_search + expected_narrow))
+  solutions=$(printf '%s\n' "$out" | grep -c '^Solution 1' || true)
+  no_solution=$(printf '%s\n' "$out" | grep -c '^No solution' || true)
+  extra_solutions=$(printf '%s\n' "$out" | grep -cE '^Solution [2-9][0-9]*' || true)
+  warn=$(printf '%s\n' "$out" | grep -c 'Warning' || true)
+  fatal=$(printf '%s\n' "$out" | grep -cE 'Fatal error|stack overflow' || true)
 
-if [ "$STATUS" -ne 0 ] || \
-   [ "$SOLUTIONS" -ne "$EXPECTED" ] || \
-   [ "$NO_SOLUTION" -ne 0 ] || \
-   [ "$EXTRA_SOLUTIONS" -ne 0 ] || \
-   [ "$WARN" -ne 0 ] || \
-   [ "$FATAL" -ne 0 ]; then
-  printf '%s\n' 'RESULT: FAIL'
-  printf '%s\n' "$OUT" \
-    | awk 'BEGIN{RS="=========================================="}
-           /No solution|Warning|Fatal error|stack overflow|Solution [2-9]/ {print}' \
-    | head -80
+  printf '%s\n' '----------------------------------------------------------'
+  printf '  suite:                     %s\n' "$suite"
+  printf '  search obligations:        %s\n' "$expected_search"
+  printf '  vu-narrow obligations:     %s\n' "$expected_narrow"
+  if [ "$expect_no_solution" -eq 1 ]; then
+    printf '  expected counterexamples:  %s\n' "$expected"
+    printf '  expected `No solution`:    %s\n' "$expected"
+  else
+    printf '  expected proof witnesses:  %s\n' "$expected"
+    printf '  reached proof endpoints:   %s\n' "$solutions"
+  fi
+  printf '  no-solution results:       %s\n' "$no_solution"
+  printf '  extra solutions:           %s\n' "$extra_solutions"
+  printf '  warnings:                  %s\n' "$warn"
+  printf '  fatal errors:              %s\n' "$fatal"
+  printf '%s\n' '----------------------------------------------------------'
+
+  if [ "$expect_no_solution" -eq 1 ]; then
+    if [ "$status" -ne 0 ] || \
+       [ "$solutions" -ne 0 ] || [ "$no_solution" -ne "$expected" ] || \
+       [ "$extra_solutions" -ne 0 ] || [ "$warn" -ne 0 ] || [ "$fatal" -ne 0 ]; then
+      printf '%s\n' 'RESULT: FAIL (counterexample found or harness error)'
+      printf '%s\n' "$out" \
+        | awk 'BEGIN{RS="=========================================="}
+               /Solution|Warning|Fatal error|stack overflow/ {print}' \
+        | head -100
+      return 1
+    fi
+    printf 'RESULT: OK (%s bounded no-solution checks)\n' "$expected"
+    return 0
+  fi
+
+  if [ "$status" -ne 0 ] || \
+     [ "$solutions" -ne "$expected" ] || [ "$no_solution" -ne 0 ] || \
+     [ "$extra_solutions" -ne 0 ] || [ "$warn" -ne 0 ] || [ "$fatal" -ne 0 ]; then
+    printf '%s\n' 'RESULT: FAIL'
+    printf '%s\n' "$out" \
+      | awk 'BEGIN{RS="=========================================="}
+             /No solution|Warning|Fatal error|stack overflow|Solution [2-9]/ {print}' \
+      | head -100
+    return 1
+  fi
+
+  printf 'RESULT: OK (%s proof witnesses)\n' "$expected"
+  return 0
+}
+
+run_suite toolkit-tests.maude
+LEGACY_STATUS=$?
+run_suite transition-proof-tests.maude
+TRANSITION_STATUS=$?
+run_suite transition-counterexample-tests.maude 1
+COUNTEREXAMPLE_STATUS=$?
+
+if [ "$LEGACY_STATUS" -ne 0 ] || \
+   [ "$TRANSITION_STATUS" -ne 0 ] || \
+   [ "$COUNTEREXAMPLE_STATUS" -ne 0 ]; then
   exit 1
 fi
-
-printf 'RESULT: OK (%s proof witnesses)\n' "$EXPECTED"
 exit 0
