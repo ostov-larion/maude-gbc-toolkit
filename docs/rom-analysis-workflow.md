@@ -144,12 +144,13 @@ tests/run-tests.sh /home/user/maude-bin/maude
 
 The functional suite currently runs 626 obligations twice: once with
 concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
-for 1,252 proof witnesses. The transition suite adds 53 `search` and 52
-`vu-narrow` bounded obligations, for 105 additional witnesses. The separate
-counterexample suite expects three `No solution` results. The validated full
-run has no unexpected no-solution obligations, warnings, or fatal errors. Treat
-these counts as a snapshot of the current suite, not as a universal guarantee
-after local edits.
+for 1,252 proof witnesses. The transition suite adds 59 `search` and 58
+`vu-narrow` bounded obligations, for 117 additional witnesses. The opcode
+coverage suite adds 409 queries in each mode, including 20 inventory checks and
+399 generic-base/CB dispatch witnesses. The separate counterexample suite
+expects three `No solution` results. The validated full run has no unexpected
+no-solution obligations, warnings, or fatal errors. Treat these counts as a
+snapshot of the current suite, not as a universal guarantee after local edits.
 
 ### Independent Tetris probe
 

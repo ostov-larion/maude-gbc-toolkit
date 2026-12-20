@@ -85,7 +85,9 @@ gbc-toolkit/
 └── tests/
     ├── toolkit-tests.maude  626 search + 626 vu-narrow obligations
     ├── transition-proof-tests.maude
-    │                         53 search + 52 vu-narrow obligations
+    │                         59 search + 58 vu-narrow obligations
+    ├── opcode-coverage-tests.maude
+    │                         409 search + 409 vu-narrow obligations
     ├── transition-counterexample-tests.maude
     │                         3 expected no-solution checks
     ├── run-tests.sh         regression runner and warning/error checks
@@ -601,16 +603,22 @@ IME, HALT/STOP, IE/IF, фазу fetch/execute и bounded RAM/stack image.
   conditional `CALL`/`RET`, unconditional `CALL`/`RET`, `RETI`, `JP (HL)`,
   `EI`, `DI`, `HALT`, `LD (a16),A`;
 * explicit `unsupported` and `illegal` phase states instead of silently
-  treating every opcode as executable code;
+  treating out-of-domain phases as executable code; the machine-readable base
+  inventory records 143 generic, 102 dedicated, 11 illegal, and 0 unsupported
+  byte values, while the CB inventory covers all 256 second bytes;
 * equation-based opcode dispatch and address-region dispatch, rather than
   nested conditional ladders.
 
 PC advances abstractly by one base byte, two-byte immediate instruction,
-three-byte pair load, or two-byte CB instruction. Timing, bus contention,
-delayed interrupt behavior, complete opcode coverage, PPU/timer/DMA state and
-full dynamic MBC execution are **not** implemented. Proof details and the
-current scope ledger are in [`docs/transition-model.md`](docs/transition-model.md)
-and [`TODO.md`](TODO.md).
+three-byte pair load, or two-byte CB instruction. This is not a cycle model.
+`tests/opcode-coverage-tests.maude` checks the machine-readable inventory and
+exhaustive generic-base/CB dispatch witnesses (409 `search` plus 409
+`vu-narrow` obligations). The model also records explicit contracts for
+`EI`/`DI`, `HALT`/`STOP`, `RETI`, interrupt priority, and the HALT-bug boundary.
+Complete dedicated-instruction semantics, peripheral timing, PPU/timer/DMA
+state, and full dynamic MBC execution remain **not** implemented. Proof details
+and the current scope ledger are in
+[`docs/transition-model.md`](docs/transition-model.md) and [`TODO.md`](TODO.md).
 
 ## 5д. Растровые шрифты (`gbc-font.maude`)
 
@@ -874,9 +882,12 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 
 * `tests/toolkit-tests.maude` содержит 626 `search` и 626 `vu-narrow`
   obligations — всего 1252 proof witnesses. `tests/transition-proof-tests.maude`
-  содержит 53 `search` и 52 `vu-narrow` bounded transition obligations —
-  всего 105 witnesses. Counterexample suite содержит 3 ожидаемых `No solution`.
-  В последней полной проверке warnings и fatal errors — 0.
+  содержит 59 `search` и 58 `vu-narrow` bounded transition obligations —
+  всего 117 witnesses. `tests/opcode-coverage-tests.maude` содержит 409
+  `search` и 409 `vu-narrow` obligations: 20 inventory checks и 399
+  exhaustive generic-base/CB opcode witnesses. Counterexample suite содержит
+  3 ожидаемых `No solution`. В последней полной проверке warnings и fatal
+  errors — 0.
 * Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG и
   transition modules загружаются в проверенном workflow; transition layer
   остаётся отдельной частичной `mod`/`rl` моделью.
