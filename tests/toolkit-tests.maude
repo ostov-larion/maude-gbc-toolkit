@@ -577,3 +577,16 @@ reduce scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) == 2 .
 reduce scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == false .
 reduce scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == 1 .
 reduce insertStringAuto(textRom, 16, 99, gb("X"), p(0)) == textRom .
+
+*** Bounded byte scanner; terminator is not part of the returned bytes.
+reduce scanUntil(parseHex("41 42 00 43"), 8, (0)) == textScan(parseHex("41 42"), "terminated") .
+reduce scanUntil(parseHex("41 42 00"), 2, (0)) == textScan(parseHex("41 42"), "limit") .
+reduce scanUntil(parseHex("41 42"), 3, (0)) == textScan(parseHex("41 42"), "end") .
+reduce scanUntil(parseHex("00"), 0, (0)) == textScan(eps, "limit") .
+reduce scanDecoded(scanUntil(parseHex("41 42 00"), 3, (0)), asciiTable) == "AB" .
+reduce readPtrScan(textRom, 16, 1, 255, (0)) == textScan(gb("HI"), "terminated") .
+reduce scanStatus(readPtrScan(p(0), 0, 1, 255, (0))) == "invalid-pointer-offset" .
+reduce scanStatus(readPtrScan(parseHex("ff 3f"), 0, 0, 255, (0))) == "invalid-pointer-address" .
+reduce scanStatus(readPtrScan(parseHex("00 80"), 0, 0, 255, (0))) == "invalid-pointer-address" .
+reduce scanStatus(readPtrScan(parseHex("00 40"), 0, 1, 255, (0))) == "outside-rom" .
+reduce readPtrScan(parseHex("ff 7f") ∙ zeros(16381) ∙ p(65) ∙ p(0), 0, 0, 8, (0)) == textScan(p(65), "end") .

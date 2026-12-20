@@ -213,4 +213,23 @@ fmod GBC-TEXT is
      else parseTblLine(tblTrimCR(lineOf(X))) ⁏ parseTbl(restOf(X))
      fi fi .
 
+  *** Bounded byte scan: the raw bytes exclude the one-byte terminator.
+  *** Status: terminated, limit, or end (input exhausted).
+  sort TextScan .
+  op textScan : GBStr String -> TextScan [ctor] .
+  op scanBytes : TextScan -> GBStr .
+  eq scanBytes(textScan(B, X)) = B .
+  op scanStatus : TextScan -> String .
+  eq scanStatus(textScan(B, X)) = X .
+  op scanDecoded : TextScan Table -> String .
+  eq scanDecoded(textScan(B, X), T) = decode(B, T) .
+  op scanUntil : GBStr Nat List{Nat} -> TextScan .
+  eq scanUntil(S, N, L) = scanUntilGo(S, N, L, eps) .
+  op scanUntilGo : GBStr Nat List{Nat} GBStr -> TextScan .
+  eq scanUntilGo(S, 0, L, B) = textScan(B, "limit") .
+  eq scanUntilGo(eps, s(N), L, B) = textScan(B, "end") .
+  eq scanUntilGo(p(N) ∙ S, s(M), L, B) =
+     if occurs(N, L) then textScan(B, "terminated")
+     else scanUntilGo(S, M, L, B ∙ p(N)) fi .
+
 endfm

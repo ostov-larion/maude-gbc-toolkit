@@ -163,4 +163,18 @@ fmod GBC-ROMTEXT is
      then insertString(ROM, N, N1, freeStart(ROM, N1), B, R)
      else ROM fi .
 
+  *** Strict reader for a 16-bit little-endian pointer into 4000-7fff.
+  *** The caller supplies the maximum number of bytes to inspect.
+  *** This function does not assume that zero bytes represent free space.
+  op readPtrScan : GBStr Nat Nat Nat List{Nat} -> TextScan .
+  eq readPtrScan(ROM, N, N1, N2, L) =
+     if N + 2 > gbLen(ROM) then textScan(eps, "invalid-pointer-offset")
+     else if (wordLE16(ROM, N) < 16384) or (wordLE16(ROM, N) >= 32768)
+          then textScan(eps, "invalid-pointer-address")
+     else if bankBase(N1) + sd(wordLE16(ROM, N), 16384) >= gbLen(ROM)
+          then textScan(eps, "outside-rom")
+     else scanUntil(slice(ROM, bankBase(N1) + sd(wordLE16(ROM, N), 16384),
+                          sd(32768, wordLE16(ROM, N))), N2, L)
+     fi fi fi .
+
 endfm
