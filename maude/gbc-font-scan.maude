@@ -1,0 +1,429 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-font-scan.maude
+***
+***  BDF-guided font discovery in a Game Boy / Game Boy Color ROM.
+***
+***  The reference font is parsed by gbc-font.maude.  Each non-blank glyph is
+***  adapted to an 8x8 1bpp mask.  A ROM tile is classified by comparing its
+***  2bpp ink mask (lo OR hi for every row) with every reference mask.  The
+***  score is the percentage of equal pixels; the best reference glyph is the
+***  classifier result.  Consequently ink 1, ink 2, ink 3, and different
+***  palettes do not change the classification.
+***
+***  Scanning is bounded by Start/Limit/Stride.  A match is retained when its
+***  score is at least Threshold (0..100).  Adjacent matches whose file offsets
+***   differ by 16 bytes are grouped into font regions.  MinTiles controls the
+***   minimum region size.  Blank reference glyphs and blank ROM tiles are
+***   deliberately ignored.
+***
+***  Use fontScan/fontScanImage for regions, fontScanMatches/fontScanMatchesImage
+***  for individual classified tiles, and fontScanReport/fontScanReportImage for
+***  a TSV-like human-readable report.  The flat GBStr API is convenient for
+***  fixtures; use the GBImage API for large or native-FILE ROM images.
+***
+******************************************************************************
+
+load gbc-font.maude .
+load gbc-rom-image.maude .
+
+fmod GBC-FONT-SCAN is
+  protecting GBC-FONT .
+  protecting GBC-ROM-IMAGE .
+
+  *** A source can be either a flat byte string or a compact ROM image.
+  sort FontSource .
+  op fsFlat : GBStr -> FontSource [ctor] .
+  op fsImage : GBImage -> FontSource [ctor] .
+
+  *** A reference is a BDF character code and its adapted 8-row ink mask.
+  sort FontRefList .
+  op fontRefNil : -> FontRefList [ctor] .
+  op fontRefCons : Nat GBStr FontRefList -> FontRefList [ctor] .
+
+  *** fsNoClass means that no reference reached the requested threshold.
+  sort FontClass .
+  op fsNoClass : -> FontClass [ctor] .
+  op fsClass : Nat Nat -> FontClass [ctor] .       *** code, score (0..100)
+
+  *** A scanned position and its classifier result.  The raw scan retains
+  *** no-class positions as gaps; the public match list filters them out.
+  sort FontMatch .
+  op fsMatch : Nat FontClass -> FontMatch [ctor] .
+  sort FontMatchList .
+  op fsMatchNil : -> FontMatchList [ctor] .
+  op fsMatchCons : FontMatch FontMatchList -> FontMatchList [ctor] .
+
+  *** A region is start offset, tile count, and sum of tile scores.
+  sort FontRegion .
+  op fsRegion : Nat Nat Nat -> FontRegion [ctor] .
+  sort FontRegionList .
+  op fsRegionNil : -> FontRegionList [ctor] .
+  op fsRegionCons : FontRegion FontRegionList -> FontRegionList [ctor] .
+
+  *** Internal run/state types used to group sorted matches without partial
+  *** natural-number subtraction.
+  sort FontRunOption .
+  op fsNoRun : -> FontRunOption [ctor] .
+  op fsRun : Nat Nat Nat Nat -> FontRunOption [ctor] .
+  sort FontProcessState .
+  op fsState : FontRunOption FontRegionList -> FontProcessState [ctor] .
+
+  var ROM : GBStr .
+  var Image : GBImage .
+  var Src : FontSource .
+  var G : Glyph .
+  var RestSet : GSet .
+  var Refs : FontRefList .
+  var Matches : FontMatchList .
+  var Regions : FontRegionList .
+  var Run : FontRunOption .
+  var State : FontProcessState .
+  var Class Class1 Class2 : FontClass .
+  var Match : FontMatch .
+  var Region : FontRegion .
+  var A B T Mask : GBStr .
+  var Bdf : String .
+  vars Code Score Offset Start End Limit Stride Threshold MinTiles Mode : Nat .
+  vars Prev Count Sum Y N M : Nat .
+  var Acc : FontRegionList .
+
+  *** ------------------------------------------------------------------
+  *** ROM source access.  Only a 16-byte candidate window is materialized.
+  *** ------------------------------------------------------------------
+  op fsLen : FontSource -> Nat .
+  eq fsLen(fsFlat(ROM)) = gbLen(ROM) .
+  eq fsLen(fsImage(Image)) = gbImageLen(Image) .
+
+  op fsAt : FontSource Nat -> Nat .
+  eq fsAt(fsFlat(ROM), N) = at(ROM, N) .
+  eq fsAt(fsImage(Image), N) = gbImageAt(Image, N) .
+
+  op fsMinNat : Nat Nat -> Nat .
+  eq fsMinNat(N, M) = if N < M then N else M fi .
+
+  *** End is the smaller of the physical ROM length and Start + Limit.
+  op fsEnd : FontSource Nat Nat -> Nat .
+  eq fsEnd(Src, Start, Limit) = fsMinNat(fsLen(Src), Start + Limit) .
+
+  *** A zero stride is normalized to the native 2bpp tile size.
+  op fsStep : Nat -> Nat .
+  eq fsStep(0) = 16 .
+  eq fsStep(s(N)) = s(N) .
+
+  op fsTileGo : FontSource Nat Nat -> GBStr .
+  eq fsTileGo(Src, Offset, 0) = eps .
+  eq fsTileGo(Src, Offset, s(N)) =
+     p(fsAt(Src, Offset)) ∙ fsTileGo(Src, Offset + 1, N) .
+
+  op fsTile : FontSource Nat -> GBStr .
+  eq fsTile(Src, Offset) = fsTileGo(Src, Offset, 16) .
+
+  *** ------------------------------------------------------------------
+  *** BDF reference masks and ROM tile masks
+  *** ------------------------------------------------------------------
+  op fsGlyphMaskRows : Glyph Nat GBStr -> GBStr .
+  eq fsGlyphMaskRows(G, Y, A) =
+     if Y >= 8 then A
+     else fsGlyphMaskRows(G, s(Y), A ∙ p(glRowByte(G, Y))) fi .
+
+  *** Always exactly eight rows, including for glyphs shorter than 8 rows.
+  op fsGlyphMask : Glyph Nat -> GBStr .
+  eq fsGlyphMask(G, Mode) = fsGlyphMaskRows(glAdapt(G, Mode), 0, eps) .
+
+  op fsTileMaskGo : GBStr Nat GBStr -> GBStr .
+  eq fsTileMaskGo(T, Y, A) =
+     if Y >= 8 then A
+     else fsTileMaskGo(T, s(Y),
+       A ∙ p(at(T, 2 * Y) | at(T, 2 * Y + 1))) fi .
+
+  *** ORing the two planes makes classification palette-independent.
+  op fsTileMask : GBStr -> GBStr .
+  eq fsTileMask(T) = fsTileMaskGo(T, 0, eps) .
+
+  op fsNonBlank : GBStr -> Bool .
+  eq fsNonBlank(eps) = false .
+  eq fsNonBlank(p(N) ∙ A) =
+     if N == 0 then fsNonBlank(A) else true fi .
+
+  *** Build references from the existing BDF parser.  Empty glyphs are not
+  *** useful class labels: otherwise a zero-filled ROM would match them.
+  op fsRefsFromSet : GSet Nat -> FontRefList .
+  eq fsRefsFromSet(gsnil, Mode) = fontRefNil .
+  eq fsRefsFromSet(gscons(Code, G, RestSet), Mode) =
+     if fsNonBlank(fsGlyphMask(G, Mode)) then
+       fontRefCons(Code, fsGlyphMask(G, Mode), fsRefsFromSet(RestSet, Mode))
+     else fsRefsFromSet(RestSet, Mode) fi .
+
+  op fontReferences : String Nat -> FontRefList .
+  eq fontReferences(Bdf, Mode) = fsRefsFromSet(bdfParse(Bdf), Mode) .
+
+  op fontRefCount : FontRefList -> Nat .
+  eq fontRefCount(fontRefNil) = 0 .
+  eq fontRefCount(fontRefCons(Code, Mask, Refs)) =
+     1 + fontRefCount(Refs) .
+
+  *** ------------------------------------------------------------------
+  *** Nearest-neighbor classifier
+  *** ------------------------------------------------------------------
+  op fsBitCount : Nat Nat -> Nat .
+  eq fsBitCount(N, 0) = 0 .
+  eq fsBitCount(N, s(Y)) =
+     (N rem 2) + fsBitCount(N quo 2, Y) .
+
+  op fsByteDistance : Nat Nat -> Nat .
+  eq fsByteDistance(N, M) =
+     fsBitCount(xor8(N rem 256, M rem 256), 8) .
+
+  op fsMaskDistanceGo : GBStr GBStr Nat Nat -> Nat .
+  eq fsMaskDistanceGo(A, B, Y, Sum) =
+     if Y >= 8 then Sum
+     else fsMaskDistanceGo(A, B, s(Y),
+       Sum + fsByteDistance(at(A, Y), at(B, Y))) fi .
+
+  op fsMaskDistance : GBStr GBStr -> Nat .
+  eq fsMaskDistance(A, B) = fsMaskDistanceGo(A, B, 0, 0) .
+
+  *** Percentage of equal pixels among the 64 pixels in an 8x8 tile.
+  op fsScore : GBStr GBStr -> Nat .
+  eq fsScore(A, B) = (100 * sd(64, fsMaskDistance(A, B))) quo 64 .
+
+  op fsClassScore : FontClass -> Nat .
+  eq fsClassScore(fsNoClass) = 0 .
+  eq fsClassScore(fsClass(Code, Score)) = Score .
+
+  *** Choose the higher-scoring class.  The first reference wins a tie;
+  *** fsNoClass never beats a qualified class.
+  op fsBest : FontClass FontClass -> FontClass .
+  eq fsBest(fsNoClass, fsNoClass) = fsNoClass .
+  eq fsBest(fsNoClass, fsClass(Code, Score)) = fsClass(Code, Score) .
+  eq fsBest(fsClass(Code, Score), fsNoClass) = fsClass(Code, Score) .
+  eq fsBest(Class1, Class2) =
+     if fsClassScore(Class1) >= fsClassScore(Class2) then Class1 else Class2 fi
+     [owise] .
+
+  op fsClassFromScore : Nat Nat Nat -> FontClass .
+  eq fsClassFromScore(Code, Score, Threshold) =
+     if Score >= Threshold then fsClass(Code, Score) else fsNoClass fi .
+
+  op fsClassAt : GBStr Nat GBStr Nat -> FontClass .
+  eq fsClassAt(T, Code, Mask, Threshold) =
+     fsClassFromScore(Code, fsScore(T, Mask), Threshold) .
+
+  *** This internal helper takes an already computed 8-row ink mask;
+  *** fontClassify performs the one-time conversion from a 2bpp tile.
+  op fsClassifyRefs : GBStr FontRefList Nat -> FontClass .
+  eq fsClassifyRefs(T, fontRefNil, Threshold) = fsNoClass .
+  eq fsClassifyRefs(T, fontRefCons(Code, Mask, Refs), Threshold) =
+     fsBest(fsClassAt(T, Code, Mask, Threshold),
+            fsClassifyRefs(T, Refs, Threshold)) .
+
+  op fsClassifyTile : GBStr FontRefList Nat -> FontClass .
+  eq fsClassifyTile(Mask, Refs, Threshold) =
+     if fsNonBlank(Mask) then fsClassifyRefs(Mask, Refs, Threshold)
+     else fsNoClass fi .
+
+  op fontClassify : GBStr FontRefList Nat -> FontClass .
+  eq fontClassify(T, Refs, Threshold) =
+     fsClassifyTile(fsTileMask(T), Refs, Threshold) .
+
+  op fontClassifyBdf : GBStr String Nat Nat -> FontClass .
+  eq fontClassifyBdf(T, Bdf, Threshold, Mode) =
+     fontClassify(T, fontReferences(Bdf, Mode), Threshold) .
+
+  op fontClassifyImage : GBImage Nat FontRefList Nat -> FontClass .
+  eq fontClassifyImage(Image, Offset, Refs, Threshold) =
+     fontClassify(fsTile(fsImage(Image), Offset), Refs, Threshold) .
+
+  *** ------------------------------------------------------------------
+  *** Bounded scan and match list
+  *** ------------------------------------------------------------------
+  op fsMatchOffset : FontMatch -> Nat .
+  eq fsMatchOffset(fsMatch(Offset, Class)) = Offset .
+
+  op fsMatchClass : FontMatch -> FontClass .
+  eq fsMatchClass(fsMatch(Offset, Class)) = Class .
+
+  op fsMatchCode : FontMatch -> Nat .
+  eq fsMatchCode(fsMatch(Offset, fsClass(Code, Score))) = Code .
+  eq fsMatchCode(fsMatch(Offset, fsNoClass)) = 0 .
+
+  op fsMatchScore : FontMatch -> Nat .
+  eq fsMatchScore(fsMatch(Offset, fsClass(Code, Score))) = Score .
+  eq fsMatchScore(fsMatch(Offset, fsNoClass)) = 0 .
+
+  op fsScanGo : FontSource Nat Nat Nat FontRefList Nat -> FontMatchList .
+  eq fsScanGo(Src, End, Offset, Stride, Refs, Threshold) =
+     if Offset + 16 <= End then
+       fsMatchCons(
+         fsMatch(Offset, fontClassify(fsTile(Src, Offset), Refs, Threshold)),
+         fsScanGo(Src, End, Offset + Stride, Stride, Refs, Threshold))
+     else fsMatchNil fi .
+
+  op fsScanRaw : FontSource Nat Nat FontRefList Nat Nat -> FontMatchList .
+  eq fsScanRaw(Src, Start, Limit, Refs, Threshold, Stride) =
+     fsScanGo(Src, fsEnd(Src, Start, Limit), Start,
+              fsStep(Stride), Refs, Threshold) .
+
+  op fsFilterMatches : FontMatchList -> FontMatchList .
+  eq fsFilterMatches(fsMatchNil) = fsMatchNil .
+  eq fsFilterMatches(fsMatchCons(Match, Matches)) =
+     if fsMatchClass(Match) == fsNoClass then fsFilterMatches(Matches)
+     else fsMatchCons(Match, fsFilterMatches(Matches)) fi .
+
+  op fontScanMatchesSource : FontSource Nat Nat FontRefList Nat Nat
+                            -> FontMatchList .
+  eq fontScanMatchesSource(Src, Start, Limit, Refs, Threshold, Stride) =
+     fsFilterMatches(fsScanRaw(Src, Start, Limit, Refs, Threshold, Stride)) .
+
+  *** Arguments: ROM, BDF text, start, byte limit, scan stride, threshold,
+  *** and the gbc-font adaptation mode.
+  op fontScanMatches : GBStr String Nat Nat Nat Nat Nat -> FontMatchList .
+  eq fontScanMatches(ROM, Bdf, Start, Limit, Stride, Threshold, Mode) =
+     fontScanMatchesSource(fsFlat(ROM), Start, Limit,
+       fontReferences(Bdf, Mode), Threshold, Stride) .
+
+  op fontScanMatchesImage : GBImage String Nat Nat Nat Nat Nat -> FontMatchList .
+  eq fontScanMatchesImage(Image, Bdf, Start, Limit, Stride, Threshold, Mode) =
+     fontScanMatchesSource(fsImage(Image), Start, Limit,
+       fontReferences(Bdf, Mode), Threshold, Stride) .
+
+  op fontMatchCount : FontMatchList -> Nat .
+  eq fontMatchCount(fsMatchNil) = 0 .
+  eq fontMatchCount(fsMatchCons(Match, Matches)) =
+     1 + fontMatchCount(Matches) .
+
+  *** ------------------------------------------------------------------
+  *** Group adjacent matches into regions
+  *** ------------------------------------------------------------------
+  op fontRegionStart : FontRegion -> Nat .
+  eq fontRegionStart(fsRegion(Start, Count, Sum)) = Start .
+
+  op fontRegionTiles : FontRegion -> Nat .
+  eq fontRegionTiles(fsRegion(Start, Count, Sum)) = Count .
+
+  op fontRegionScoreSum : FontRegion -> Nat .
+  eq fontRegionScoreSum(fsRegion(Start, Count, Sum)) = Sum .
+
+  op fontRegionBytes : FontRegion -> Nat .
+  eq fontRegionBytes(fsRegion(Start, Count, Sum)) = Count * 16 .
+
+  op fontRegionScore : FontRegion -> Nat .
+  eq fontRegionScore(fsRegion(Start, Count, Sum)) =
+     if Count == 0 then 0 else Sum quo Count fi .
+
+  op fontRegionCount : FontRegionList -> Nat .
+  eq fontRegionCount(fsRegionNil) = 0 .
+  eq fontRegionCount(fsRegionCons(Region, Regions)) =
+     1 + fontRegionCount(Regions) .
+
+  op fsFinishRun : FontRunOption Nat FontRegionList -> FontRegionList .
+  eq fsFinishRun(fsNoRun, MinTiles, Regions) = Regions .
+  eq fsFinishRun(fsRun(Start, Prev, Count, Sum), MinTiles, Regions) =
+     if Count >= MinTiles then
+       fsRegionCons(fsRegion(Start, Count, Sum), Regions)
+     else Regions fi .
+
+  *** A no-class position is a gap.  A class at Prev + 16 extends the run;
+  *** any other offset finishes the old run and starts a new one.
+  op fsProcessStep : FontProcessState FontMatch Nat -> FontProcessState .
+  eq fsProcessStep(fsState(Run, Regions), fsMatch(Offset, fsNoClass), MinTiles) =
+     fsState(Run, Regions) .
+  eq fsProcessStep(fsState(fsNoRun, Regions),
+                   fsMatch(Offset, fsClass(Code, Score)), MinTiles) =
+     fsState(fsRun(Offset, Offset, 1, Score), Regions) .
+  eq fsProcessStep(fsState(fsRun(Start, Prev, Count, Sum), Regions),
+                   fsMatch(Offset, fsClass(Code, Score)), MinTiles) =
+     if Offset == Prev + 16 then
+       fsState(fsRun(Start, Offset, s(Count), Sum + Score), Regions)
+     else
+       fsState(fsRun(Offset, Offset, 1, Score),
+         fsFinishRun(fsRun(Start, Prev, Count, Sum), MinTiles, Regions))
+     fi .
+
+  op fsReverseRegionsGo : FontRegionList FontRegionList -> FontRegionList .
+  eq fsReverseRegionsGo(fsRegionNil, Acc) = Acc .
+  eq fsReverseRegionsGo(fsRegionCons(Region, Regions), Acc) =
+     fsReverseRegionsGo(Regions, fsRegionCons(Region, Acc)) .
+
+  op fsReverseRegions : FontRegionList -> FontRegionList .
+  eq fsReverseRegions(fsRegionNil) = fsRegionNil .
+  eq fsReverseRegions(fsRegionCons(Region, Regions)) =
+     fsReverseRegionsGo(fsRegionCons(Region, Regions), fsRegionNil) .
+
+  op fsProcessGo : FontProcessState Nat FontMatchList -> FontRegionList .
+  eq fsProcessGo(fsState(Run, Regions), MinTiles, fsMatchNil) =
+     fsReverseRegions(fsFinishRun(Run, MinTiles, Regions)) .
+  eq fsProcessGo(State, MinTiles, fsMatchCons(Match, Matches)) =
+     fsProcessGo(fsProcessStep(State, Match, MinTiles), MinTiles, Matches) .
+
+  op fontRegionsFromMatches : FontMatchList Nat -> FontRegionList .
+  eq fontRegionsFromMatches(Matches, MinTiles) =
+     fsProcessGo(fsState(fsNoRun, fsRegionNil), MinTiles, Matches) .
+
+  op fontScanSource : FontSource Nat Nat FontRefList Nat Nat Nat
+                      -> FontRegionList .
+  eq fontScanSource(Src, Start, Limit, Refs, Threshold, Stride, MinTiles) =
+     fontRegionsFromMatches(
+       fontScanMatchesSource(Src, Start, Limit, Refs, Threshold, Stride),
+       MinTiles) .
+
+  *** Arguments: ROM/image, BDF text, start, byte limit, scan stride,
+  *** threshold, minimum tiles, and BDF adaptation mode.
+  op fontScan : GBStr String Nat Nat Nat Nat Nat Nat -> FontRegionList .
+  eq fontScan(ROM, Bdf, Start, Limit, Stride, Threshold, MinTiles, Mode) =
+     fontScanSource(fsFlat(ROM), Start, Limit, fontReferences(Bdf, Mode),
+                    Threshold, Stride, MinTiles) .
+
+  op fontScanImage : GBImage String Nat Nat Nat Nat Nat Nat -> FontRegionList .
+  eq fontScanImage(Image, Bdf, Start, Limit, Stride, Threshold, MinTiles, Mode) =
+     fontScanSource(fsImage(Image), Start, Limit, fontReferences(Bdf, Mode),
+                    Threshold, Stride, MinTiles) .
+
+  *** ------------------------------------------------------------------
+  *** Text output.  Match rows: offset, BDF code, score.  Region rows:
+  *** start, end (exclusive), tile count, average score.
+  *** ------------------------------------------------------------------
+  op fontMatchTsv : FontMatch -> String .
+  eq fontMatchTsv(fsMatch(Offset, fsClass(Code, Score))) =
+     "0x" + hex8(Offset) + char(9) + string(Code, 10) + char(9)
+     + string(Score, 10) + "\n" .
+  eq fontMatchTsv(fsMatch(Offset, fsNoClass)) = "" .
+
+  op fontMatchListTsv : FontMatchList -> String .
+  eq fontMatchListTsv(fsMatchNil) = "" .
+  eq fontMatchListTsv(fsMatchCons(Match, Matches)) =
+     fontMatchTsv(Match) + fontMatchListTsv(Matches) .
+
+  op fontRegionTsv : FontRegion -> String .
+  eq fontRegionTsv(Region) =
+     "0x" + hex8(fontRegionStart(Region)) + char(9)
+     + "0x" + hex8(fontRegionStart(Region) + fontRegionBytes(Region))
+     + char(9) + string(fontRegionTiles(Region), 10) + char(9)
+     + string(fontRegionScore(Region), 10) + "\n" .
+
+  op fontRegionListTsv : FontRegionList -> String .
+  eq fontRegionListTsv(fsRegionNil) = "" .
+  eq fontRegionListTsv(fsRegionCons(Region, Regions)) =
+     fontRegionTsv(Region) + fontRegionListTsv(Regions) .
+
+  op fontScanReportMatches : FontMatchList Nat -> String .
+  eq fontScanReportMatches(Matches, MinTiles) =
+     "== FONT MATCHES ==\n" + fontMatchListTsv(Matches)
+     + "== FONT REGIONS min=" + string(MinTiles, 10) + " ==\n"
+     + fontRegionListTsv(fontRegionsFromMatches(Matches, MinTiles)) .
+
+  op fontScanReport : GBStr String Nat Nat Nat Nat Nat Nat -> String .
+  eq fontScanReport(ROM, Bdf, Start, Limit, Stride, Threshold, MinTiles, Mode) =
+     fontScanReportMatches(
+       fontScanMatches(ROM, Bdf, Start, Limit, Stride, Threshold, Mode),
+       MinTiles) .
+
+  op fontScanReportImage : GBImage String Nat Nat Nat Nat Nat Nat -> String .
+  eq fontScanReportImage(Image, Bdf, Start, Limit, Stride, Threshold,
+                         MinTiles, Mode) =
+     fontScanReportMatches(
+       fontScanMatchesImage(Image, Bdf, Start, Limit, Stride, Threshold, Mode),
+       MinTiles) .
+
+endfm

@@ -103,7 +103,9 @@ gbc-core
   -> gbc-rom-file -> gbc-rom-cfg-file (native FILE source, `erew`)
   -> gbc-rom-report-file (standalone Maude batch entry point)
   -> gbc-sm83-transition (separate `mod`/`rl` layer when state execution is needed)
-  -> optional text, graphics, font, music, or game profile
+  -> optional text, graphics, font
+  -> optional font-scan (BDF-guided candidate discovery)
+  -> optional music or game profile
 ```
 
 Do not load two experimental modules that define competing public operators or
@@ -129,6 +131,20 @@ The independent `tests/tetris-header.sh` script is intentionally separate from
 the repository's broad regression suite. It checks the provided Tetris DX image
 against header/full-image/2bpp reductions without requiring the copyrighted ROM
 to be committed.
+
+## 3а. BDF-guided font candidates
+
+`gbc-font-scan.maude` parses a supplied BDF String with the existing font
+parser, classifies native 2bpp tiles against adapted 8×8 glyph masks, and
+groups adjacent matches into bounded candidate regions. Use `fontScanImage`
+for a compact ROM image or `fontScan` for a flat fixture. `Threshold` is a
+percentage, `Stride` is normally 16, and `MinTiles` rejects short runs. Blank
+reference glyphs and blank candidate tiles are ignored. See
+[`font-scan.md`](font-scan.md) for the complete API and result format.
+
+This is a heuristic candidate search, not automatic proof of a font layout:
+compression, tile maps, bank context, and game-specific text rendering remain
+separate analysis questions.
 
 ## 4. Explicit-entry disassembly and CFG
 
@@ -209,9 +225,9 @@ concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
 for 1,252 proof witnesses. The transition suite adds 59 `search` and 58
 `vu-narrow` bounded obligations, for 117 additional witnesses. The opcode
 coverage suite adds 409 queries in each mode, including 20 inventory checks and
-399 generic-base/CB dispatch witnesses. The image suite adds 9 queries in each
+399 generic-base/CB dispatch witnesses. The image suite adds 14 queries in each
 mode for compact image access, flat/image header parity, image disassembly,
-truncated CFG diagnostics, and report composition. The separate counterexample
+truncated CFG diagnostics, report composition, and BDF-guided font scanning. The separate counterexample
 suite expects three `No solution` results. The validated full run has no unexpected
 no-solution obligations, warnings, or fatal errors. Treat these counts as a
 snapshot of the current suite, not as a universal guarantee after local edits.

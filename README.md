@@ -112,6 +112,7 @@ gbc-toolkit/
 │   ├── gbc-music.maude      APU events, notes and MIDI baseline
 │   ├── gbc-music-profile.maude explicit music-engine profiles
 │   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
+│   ├── gbc-font-scan.maude  BDF-guided classifier and font-region search
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
 │   ├── gbc-rom-image.maude  compact hex/binary ROM image source
@@ -134,7 +135,7 @@ gbc-toolkit/
     ├── opcode-coverage-tests.maude
     │                         409 search + 409 vu-narrow obligations
     ├── rom-image-tests.maude
-    │                         9 search + 9 vu-narrow obligations
+    │                         14 search + 14 vu-narrow obligations
     ├── rom-file-tests.maude  native FILE, chunk/EOF, CFG and error checks
     ├── fixtures/             synthetic `.gb`/`.gbc` binary loader fixtures
     ├── transition-counterexample-tests.maude
@@ -835,6 +836,26 @@ gsArt(S, code)          --- арт глифа по коду
 `fontTbl` даёт текст в формате `.tbl` (см. раздел 3), пригодный для
 `parseTbl`.
 
+### Поиск области шрифта (`gbc-font-scan.maude`)
+
+`gbc-font-scan.maude` использует текст BDF и nearest-neighbor классификатор:
+BDF-глифы приводятся к 8×8 маскам, а тайлы ROM сравниваются по различающимся
+пикселям. Совпадения, score которых не ниже `Threshold`, объединяются в области по
+соседним 16-байтным тайлам. Пустые глифы и пустые тайлы исключаются.
+
+```maude
+load gbc-font-scan.maude .
+reduce fontScan(rom, bdfText, 0, gbLen(rom), 16, 90, 4, 0) .
+reduce fontScanImage(image, bdfText, 0, gbImageLen(image), 16, 90, 4, 0) .
+```
+
+Аргументы: `Start`, `Limit` (байты), `Stride` (обычно 16), `Threshold`
+(0–100), `MinTiles`, `Mode` адаптации BDF. Результат — `FontRegionList`;
+отдельные Matches и TSV-отчёт доступны через `fontScanMatches`,
+`fontScanMatchesImage`, `fontScanReport` и `fontScanReportImage`.
+Это bounded candidate search, а не доказательство игрового формата шрифта.
+Подробности: [docs/font-scan.md](docs/font-scan.md).
+
 ### Образцы шрифтов
 
 Внешние BDF/PSF/raw-файлы шрифтов не входят в репозиторий. Модуль
@@ -940,7 +961,7 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
   всего 117 witnesses. `tests/opcode-coverage-tests.maude` содержит 409
   `search` и 409 `vu-narrow` obligations: 20 inventory checks и 399
   exhaustive generic-base/CB opcode witnesses. `tests/rom-image-tests.maude`
-  добавляет 9 `search` и 9 `vu-narrow` compact-image/header/CFG/report checks.
+  добавляет 14 `search` и 14 `vu-narrow` compact-image/header/CFG/report/font-scan checks.
   `tests/rom-file-tests.maude` проверяет native FILE loader для `.gb`/`.gbc`,
   короткий EOF, 65,537-байтовый multi-chunk input, open/read errors и
   image-backed CFG.

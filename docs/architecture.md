@@ -69,6 +69,7 @@ inferred from bytes.
 | `gbc-music.maude` | APU events, notes and MIDI baseline |
 | `gbc-music-profile.maude` | explicit engine command tables, rows, layouts and compression |
 | `gbc-font.maude` | BDF/PSF/raw font parsing and tile insertion |
+| `gbc-font-scan.maude` | BDF-guided nearest-neighbor tile classification and bounded font-region discovery |
 | `gbc-rom-image.maude` | compact hex or native-binary ROM image with bounded byte windows |
 | `gbc-image-header.maude` | image-backed title, header fields, and chunked checksum probes |
 | `gbc-cfg-image.maude` | image-backed disassembly and explicit-entry CFG adapter |
