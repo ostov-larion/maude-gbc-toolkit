@@ -11,12 +11,12 @@ load gbc-cfg.maude .
 mod GBC-SM83-TRANSITION is
   protecting GBC-CFG .
 
-  sorts MBC1State SM83Regs SM83Cpu SM83Phase SM83Write SM83Memory
-        SM83MapWrite SM83Machine .
+  sorts MBC1State SM83Regs SM83Cpu SM83Phase SM83Dispatch SM83Write
+        SM83Memory SM83MemoryRegion SM83MapWrite SM83Machine .
 
   vars Enable Low High Mode Address Value CpuAddress Count : Nat .
   vars A F B C D E H L PC SP IME Halted Stopped IE IF N Index : Nat .
-  vars Op X Y Z Group Bit Val Carry Result Tmp Selector : Nat .
+  vars Op X Y Z Group Bit Val Carry Result Tmp Selector Pair Word : Nat .
   vars Ext Vram Wram Oam Io Hram : GBStr .
   vars ROM RAM : GBStr .
   var Mem : SM83Memory .
@@ -74,28 +74,34 @@ mod GBC-SM83-TRANSITION is
 
   *** MBC1 writes.  The raw low register may contain zero; effective mapping
   *** remaps its low-five-bit value to one.
+  op mbc1EnableValue : Nat -> Nat .
+  eq mbc1EnableValue(10) = 1 .
+  eq mbc1EnableValue(Value) = 0 [owise] .
+
   op mbc1Write : MBC1State Nat Nat -> MBC1State .
+  ceq mbc1Write(mbc1(Enable, Low, High, Mode), Address, Value) =
+      mbc1(mbc1EnableValue(Value rem 16), Low, High, Mode)
+    if Address < 8192 .
+  ceq mbc1Write(mbc1(Enable, Low, High, Mode), Address, Value) =
+      mbc1(Enable, Value rem 32, High, Mode)
+    if Address < 16384 .
+  ceq mbc1Write(mbc1(Enable, Low, High, Mode), Address, Value) =
+      mbc1(Enable, Low, Value rem 4, Mode)
+    if Address < 24576 .
+  ceq mbc1Write(mbc1(Enable, Low, High, Mode), Address, Value) =
+      mbc1(Enable, Low, High, Value rem 2)
+    if Address < 32768 .
   eq mbc1Write(mbc1(Enable, Low, High, Mode), Address, Value) =
-     if Address < 8192
-     then mbc1(if (Value rem 16) == 10 then 1 else 0 fi,
-               Low, High, Mode)
-     else if Address < 16384
-     then mbc1(Enable, Value rem 32, High, Mode)
-     else if Address < 24576
-     then mbc1(Enable, Low, Value rem 4, Mode)
-     else if Address < 32768
-     then mbc1(Enable, Low, High, Value rem 2)
-     else mbc1(Enable, Low, High, Mode)
-     fi fi fi fi .
+     mbc1(Enable, Low, High, Mode) [owise] .
 
   op mbc1FileOffset : MBC1State Nat -> Nat .
-  eq mbc1FileOffset(MBC, CpuAddress) =
-     if CpuAddress < 16384
-     then mbc1FixedBank(MBC) * 16384 + CpuAddress
-     else if CpuAddress < 32768
-     then mbc1WindowBank(MBC) * 16384 + (CpuAddress - 16384)
-     else 0
-     fi fi .
+  ceq mbc1FileOffset(MBC, CpuAddress) =
+      mbc1FixedBank(MBC) * 16384 + CpuAddress
+    if CpuAddress < 16384 .
+  ceq mbc1FileOffset(MBC, CpuAddress) =
+      mbc1WindowBank(MBC) * 16384 + (CpuAddress - 16384)
+    if CpuAddress < 32768 .
+  eq mbc1FileOffset(MBC, CpuAddress) = 0 [owise] .
 
   op mbc1ReadRom : GBStr MBC1State Nat -> Nat .
   eq mbc1ReadRom(ROM, MBC, CpuAddress) =
@@ -108,18 +114,18 @@ mod GBC-SM83-TRANSITION is
      mbc1RamBank(MBC) * 8192 + (CpuAddress - 40960) .
 
   op mbc1ReadRam : GBStr MBC1State Nat -> Nat .
-  eq mbc1ReadRam(RAM, MBC, CpuAddress) =
-     if mbc1RamEnabled(MBC) == 1 and
-        CpuAddress >= 40960 and CpuAddress < 49152
-     then at(RAM, mbc1RamOffset(MBC, CpuAddress))
-     else 255 fi .
+  ceq mbc1ReadRam(RAM, MBC, CpuAddress) =
+      at(RAM, mbc1RamOffset(MBC, CpuAddress))
+    if mbc1RamEnabled(MBC) == 1 and
+       CpuAddress >= 40960 and CpuAddress < 49152 .
+  eq mbc1ReadRam(RAM, MBC, CpuAddress) = 255 [owise] .
 
   op mbc1WriteRam : GBStr MBC1State Nat Nat -> GBStr .
-  eq mbc1WriteRam(RAM, MBC, CpuAddress, Value) =
-     if mbc1RamEnabled(MBC) == 1 and
-        CpuAddress >= 40960 and CpuAddress < 49152
-     then replace(RAM, mbc1RamOffset(MBC, CpuAddress), 1, p(Value rem 256))
-     else RAM fi .
+  ceq mbc1WriteRam(RAM, MBC, CpuAddress, Value) =
+      replace(RAM, mbc1RamOffset(MBC, CpuAddress), 1, p(Value rem 256))
+    if mbc1RamEnabled(MBC) == 1 and
+       CpuAddress >= 40960 and CpuAddress < 49152 .
+  eq mbc1WriteRam(RAM, MBC, CpuAddress, Value) = RAM [owise] .
 
   *** ------------------------------------------------------------------
   *** CPU registers and machine state
@@ -162,11 +168,42 @@ mod GBC-SM83-TRANSITION is
   eq smFlagC(F) = (F quo 16) rem 2 .
 
   op smSetFlagZ : Nat Nat -> Nat .
-  eq smSetFlagZ(F, Value) =
-     if Value rem 2 == 1 then (F rem 128) + 128 else F rem 128 fi .
+  ceq smSetFlagZ(F, Value) = (F rem 128) + 128
+    if Value rem 2 == 1 .
+  eq smSetFlagZ(F, Value) = F rem 128 [owise] .
 
   op smHL : SM83Regs -> Nat .
   eq smHL(Regs) = smH(Regs) * 256 + smL(Regs) .
+
+  op smBC : SM83Regs -> Nat .
+  eq smBC(Regs) = smB(Regs) * 256 + smC(Regs) .
+
+  op smDE : SM83Regs -> Nat .
+  eq smDE(Regs) = smD(Regs) * 256 + smE(Regs) .
+
+  op smSetBC : SM83Regs Nat -> SM83Regs .
+  eq smSetBC(smRegs(A, F, B, C, D, E, H, L), Word) =
+     smRegs(A, F, (Word quo 256) rem 256, Word rem 256, D, E, H, L) .
+
+  op smSetDE : SM83Regs Nat -> SM83Regs .
+  eq smSetDE(smRegs(A, F, B, C, D, E, H, L), Word) =
+     smRegs(A, F, B, C, (Word quo 256) rem 256, Word rem 256, H, L) .
+
+  op smSetHL : SM83Regs Nat -> SM83Regs .
+  eq smSetHL(smRegs(A, F, B, C, D, E, H, L), Word) =
+     smRegs(A, F, B, C, D, E, (Word quo 256) rem 256, Word rem 256) .
+
+  op smPairValue : SM83Regs Nat -> Nat .
+  eq smPairValue(Regs, 0) = smBC(Regs) .
+  eq smPairValue(Regs, 1) = smDE(Regs) .
+  eq smPairValue(Regs, 2) = smHL(Regs) .
+  eq smPairValue(Regs, Pair) = 0 [owise] .
+
+  op smSetPair : SM83Regs Nat Nat -> SM83Regs .
+  eq smSetPair(Regs, 0, Word) = smSetBC(Regs, Word) .
+  eq smSetPair(Regs, 1, Word) = smSetDE(Regs, Word) .
+  eq smSetPair(Regs, 2, Word) = smSetHL(Regs, Word) .
+  eq smSetPair(Regs, Pair, Word) = Regs [owise] .
 
   *** PC, SP, registers, IME, halted, stopped, IE and IF.  The six-field
   *** constructor remains a convenient zero-interrupt-state shorthand;
@@ -200,13 +237,27 @@ mod GBC-SM83-TRANSITION is
   *** Interrupt request/priority helpers.  Bits 0..4 are VBlank, STAT,
   *** timer, serial and joypad; the lowest enabled pending bit wins.
   op smInterruptPending : Nat Nat -> Nat .
-  eq smInterruptPending(IE, IF) =
-     if bitAt(IE, 0) * bitAt(IF, 0) == 1 then 0
-     else if bitAt(IE, 1) * bitAt(IF, 1) == 1 then 1
-     else if bitAt(IE, 2) * bitAt(IF, 2) == 1 then 2
-     else if bitAt(IE, 3) * bitAt(IF, 3) == 1 then 3
-     else if bitAt(IE, 4) * bitAt(IF, 4) == 1 then 4
-     else 5 fi fi fi fi fi .
+  ceq smInterruptPending(IE, IF) = 0
+    if bitAt(IE, 0) * bitAt(IF, 0) == 1 .
+  ceq smInterruptPending(IE, IF) = 1
+    if bitAt(IE, 0) * bitAt(IF, 0) =/= 1 and
+       bitAt(IE, 1) * bitAt(IF, 1) == 1 .
+  ceq smInterruptPending(IE, IF) = 2
+    if bitAt(IE, 0) * bitAt(IF, 0) =/= 1 and
+       bitAt(IE, 1) * bitAt(IF, 1) =/= 1 and
+       bitAt(IE, 2) * bitAt(IF, 2) == 1 .
+  ceq smInterruptPending(IE, IF) = 3
+    if bitAt(IE, 0) * bitAt(IF, 0) =/= 1 and
+       bitAt(IE, 1) * bitAt(IF, 1) =/= 1 and
+       bitAt(IE, 2) * bitAt(IF, 2) =/= 1 and
+       bitAt(IE, 3) * bitAt(IF, 3) == 1 .
+  ceq smInterruptPending(IE, IF) = 4
+    if bitAt(IE, 0) * bitAt(IF, 0) =/= 1 and
+       bitAt(IE, 1) * bitAt(IF, 1) =/= 1 and
+       bitAt(IE, 2) * bitAt(IF, 2) =/= 1 and
+       bitAt(IE, 3) * bitAt(IF, 3) =/= 1 and
+       bitAt(IE, 4) * bitAt(IF, 4) == 1 .
+  eq smInterruptPending(IE, IF) = 5 [owise] .
 
   op smInterruptVector : Nat -> Nat .
   eq smInterruptVector(0) = 64 .
@@ -217,8 +268,9 @@ mod GBC-SM83-TRANSITION is
   eq smInterruptVector(N) = 0 [owise] .
 
   op smClearInterrupt : Nat Nat -> Nat .
-  eq smClearInterrupt(IF, Index) =
-     if bitAt(IF, Index) == 1 then sd(IF, pow2b(Index)) else IF fi .
+  ceq smClearInterrupt(IF, Index) = sd(IF, pow2b(Index))
+    if bitAt(IF, Index) == 1 .
+  eq smClearInterrupt(IF, Index) = IF [owise] .
 
   op smRequestInterrupt : SM83Cpu Nat -> SM83Cpu .
   eq smRequestInterrupt(
@@ -245,31 +297,37 @@ mod GBC-SM83-TRANSITION is
      + (H rem 2) * 32 + (C rem 2) * 16 .
 
   op smRead8 : SM83Regs GBStr Nat -> Nat .
-  eq smRead8(Regs, RAM, Index) =
-     if Index == 0 then smB(Regs)
-     else if Index == 1 then smC(Regs)
-     else if Index == 2 then smD(Regs)
-     else if Index == 3 then smE(Regs)
-     else if Index == 4 then smH(Regs)
-     else if Index == 5 then smL(Regs)
-     else if Index == 6 then at(RAM, smHL(Regs))
-     else smA(Regs) fi fi fi fi fi fi fi .
+  eq smRead8(Regs, RAM, 0) = smB(Regs) .
+  eq smRead8(Regs, RAM, 1) = smC(Regs) .
+  eq smRead8(Regs, RAM, 2) = smD(Regs) .
+  eq smRead8(Regs, RAM, 3) = smE(Regs) .
+  eq smRead8(Regs, RAM, 4) = smH(Regs) .
+  eq smRead8(Regs, RAM, 5) = smL(Regs) .
+  eq smRead8(Regs, RAM, 6) = at(RAM, smHL(Regs)) .
+  eq smRead8(Regs, RAM, 7) = smA(Regs) .
+  eq smRead8(Regs, RAM, Index) = smA(Regs) [owise] .
 
   op smWrite8Reg : SM83Regs Nat Nat -> SM83Regs .
-  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), Index, Value) =
-     if Index == 0 then smRegs(A, F, Value rem 256, C, D, E, H, L)
-     else if Index == 1 then smRegs(A, F, B, Value rem 256, D, E, H, L)
-     else if Index == 2 then smRegs(A, F, B, C, Value rem 256, E, H, L)
-     else if Index == 3 then smRegs(A, F, B, C, D, Value rem 256, H, L)
-     else if Index == 4 then smRegs(A, F, B, C, D, E, Value rem 256, L)
-     else if Index == 5 then smRegs(A, F, B, C, D, E, H, Value rem 256)
-     else if Index == 7 then smRegs(Value rem 256, F, B, C, D, E, H, L)
-     else smRegs(A, F, B, C, D, E, H, L) fi fi fi fi fi fi fi .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), 0, Value) =
+     smRegs(A, F, Value rem 256, C, D, E, H, L) .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), 1, Value) =
+     smRegs(A, F, B, Value rem 256, D, E, H, L) .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), 2, Value) =
+     smRegs(A, F, B, C, Value rem 256, E, H, L) .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), 3, Value) =
+     smRegs(A, F, B, C, D, Value rem 256, H, L) .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), 4, Value) =
+     smRegs(A, F, B, C, D, E, Value rem 256, L) .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), 5, Value) =
+     smRegs(A, F, B, C, D, E, H, Value rem 256) .
+  eq smWrite8Reg(smRegs(A, F, B, C, D, E, H, L), 7, Value) =
+     smRegs(Value rem 256, F, B, C, D, E, H, L) .
+  eq smWrite8Reg(Regs, Index, Value) = Regs [owise] .
 
   op smWrite8Ram : SM83Regs GBStr Nat Nat -> GBStr .
-  eq smWrite8Ram(Regs, RAM, Index, Value) =
-     if Index == 6 then replace(RAM, smHL(Regs), 1, p(Value rem 256))
-     else RAM fi .
+  eq smWrite8Ram(Regs, RAM, 6, Value) =
+     replace(RAM, smHL(Regs), 1, p(Value rem 256)) .
+  eq smWrite8Ram(Regs, RAM, Index, Value) = RAM [owise] .
 
   op smLd8Regs : SM83Regs GBStr Nat -> SM83Regs .
   eq smLd8Regs(Regs, RAM, Op) =
@@ -289,7 +347,8 @@ mod GBC-SM83-TRANSITION is
      (Op rem 8 == 4 or Op rem 8 == 5) .
 
   op smIncDecMode : Nat -> Nat .
-  eq smIncDecMode(Op) = if Op rem 8 == 4 then 0 else 1 fi .
+  ceq smIncDecMode(Op) = 0 if Op rem 8 == 4 .
+  eq smIncDecMode(Op) = 1 [owise] .
 
   op smIncDecValue : Nat Nat -> Nat .
   eq smIncDecValue(0, Val) = (Val + 1) rem 256 .
@@ -320,38 +379,41 @@ mod GBC-SM83-TRANSITION is
             smIncDecFlags(Regs, Mode, Val, smIncDecValue(Mode, Val))) .
 
   op smIncDecRam : SM83Regs GBStr Nat -> GBStr .
-  eq smIncDecRam(Regs, RAM, Op) =
-     if (Op quo 8) rem 8 == 6
-     then replace(RAM, smHL(Regs), 1,
-          p(smIncDecValue(smIncDecMode(Op),
-             smRead8(Regs, RAM, 6))))
-     else RAM fi .
+  ceq smIncDecRam(Regs, RAM, Op) =
+      replace(RAM, smHL(Regs), 1,
+        p(smIncDecValue(smIncDecMode(Op), smRead8(Regs, RAM, 6))))
+    if (Op quo 8) rem 8 == 6 .
+  eq smIncDecRam(Regs, RAM, Op) = RAM [owise] .
 
   op smAnd8 : Nat Nat -> Nat .
+  eq smAnd8(0, 0) = 0 .
   eq smAnd8(A, B) =
-     if A == 0 and B == 0 then 0
-     else (A rem 2) * (B rem 2) + 2 * smAnd8(A quo 2, B quo 2) fi .
+     (A rem 2) * (B rem 2) + 2 * smAnd8(A quo 2, B quo 2) [owise] .
+
+  op smOrBit : Nat Nat -> Nat .
+  ceq smOrBit(A, B) = 1 if (A rem 2) + (B rem 2) > 0 .
+  eq smOrBit(A, B) = 0 [owise] .
 
   op smOr8 : Nat Nat -> Nat .
+  eq smOr8(0, 0) = 0 .
   eq smOr8(A, B) =
-     if A == 0 and B == 0 then 0
-     else if (A rem 2) + (B rem 2) > 0 then 1 else 0 fi
-          + 2 * smOr8(A quo 2, B quo 2) fi .
+     smOrBit(A, B) + 2 * smOr8(A quo 2, B quo 2) [owise] .
+
+  op smSub8 : Nat Nat -> Nat .
+  ceq smSub8(A, B) = sd(A, B) if A >= B .
+  eq smSub8(A, B) = sd(A + 256, B) [owise] .
 
   op smAluValue : Nat Nat Nat Nat -> Nat .
   *** ALU group: 0 ADD, 1 ADC, 2 SUB, 3 SBC, 4 AND, 5 XOR,
   *** 6 OR, 7 CP.  The fourth argument is the incoming carry.
   eq smAluValue(0, A, B, C) = A + B + C .
   eq smAluValue(1, A, B, C) = A + B + C .
-  eq smAluValue(2, A, B, C) =
-     if A >= B + C then sd(A, B + C) else sd(A + 256, B + C) fi .
-  eq smAluValue(3, A, B, C) =
-     if A >= B + C then sd(A, B + C) else sd(A + 256, B + C) fi .
+  eq smAluValue(2, A, B, C) = smSub8(A, B + C) .
+  eq smAluValue(3, A, B, C) = smSub8(A, B + C) .
   eq smAluValue(4, A, B, C) = smAnd8(A, B) .
   eq smAluValue(5, A, B, C) = xor8(A, B) .
   eq smAluValue(6, A, B, C) = smOr8(A, B) .
-  eq smAluValue(7, A, B, C) =
-     if A >= B + C then sd(A, B + C) else sd(A + 256, B + C) fi .
+  eq smAluValue(7, A, B, C) = smSub8(A, B + C) .
 
   op smAluFlags : Nat Nat Nat Nat Nat -> Nat .
   eq smAluFlags(0, A, B, C, Result) =
@@ -407,30 +469,37 @@ mod GBC-SM83-TRANSITION is
                  smAluFlags(Group, smA(Regs), Value, Carry, Result)) fi .
 
   op smBaseRegs : SM83Regs GBStr Nat -> SM83Regs .
-  eq smBaseRegs(Regs, RAM, Op) =
-     if smIncDecSupported(Op) then smIncDecRegs(Regs, RAM, Op)
-     else if Op < 128 then smLd8Regs(Regs, RAM, Op)
-     else smAluRegs(Regs, RAM, Op) fi fi .
+  ceq smBaseRegs(Regs, RAM, Op) = smIncDecRegs(Regs, RAM, Op)
+    if smIncDecSupported(Op) == true .
+  ceq smBaseRegs(Regs, RAM, Op) = smLd8Regs(Regs, RAM, Op)
+    if Op < 128 .
+  eq smBaseRegs(Regs, RAM, Op) = smAluRegs(Regs, RAM, Op) [owise] .
 
   op smBaseRam : SM83Regs GBStr Nat -> GBStr .
-  eq smBaseRam(Regs, RAM, Op) =
-     if smIncDecSupported(Op) then smIncDecRam(Regs, RAM, Op)
-     else if Op < 128 then smLd8Ram(Regs, RAM, Op) else RAM fi fi .
+  ceq smBaseRam(Regs, RAM, Op) = smIncDecRam(Regs, RAM, Op)
+    if smIncDecSupported(Op) == true .
+  ceq smBaseRam(Regs, RAM, Op) = smLd8Ram(Regs, RAM, Op)
+    if Op < 128 .
+  eq smBaseRam(Regs, RAM, Op) = RAM [owise] .
 
   op smBaseSupported : Nat -> Bool .
-  eq smBaseSupported(Op) =
-     if smIncDecSupported(Op) then true
-     else if Op >= 64 and Op <= 127
-     then if Op == 118 then false else true fi
-     else if Op >= 128 and Op <= 191 then true else false fi fi fi .
+  ceq smBaseSupported(Op) = true
+    if smIncDecSupported(Op) == true .
+  ceq smBaseSupported(Op) = true
+    if Op >= 64 and Op <= 127 and Op =/= 118 .
+  ceq smBaseSupported(Op) = true
+    if Op >= 128 and Op <= 191 .
+  eq smBaseSupported(Op) = false [owise] .
 
   *** Immediate LD r,d8 and immediate ALU forms use a separate phase so their
   *** operand fetch and two-byte PC advance cannot overlap the one-byte groups.
   op smImmediateSupported : Nat -> Bool .
-  eq smImmediateSupported(Op) =
-     if Op >= 6 and Op <= 62 and Op rem 8 == 6 then true
-     else (Op == 198 or Op == 206 or Op == 214 or Op == 222
-           or Op == 230 or Op == 238 or Op == 246) fi .
+  ceq smImmediateSupported(Op) = true
+    if Op >= 6 and Op <= 62 and Op rem 8 == 6 .
+  ceq smImmediateSupported(Op) = true
+    if Op == 198 or Op == 206 or Op == 214 or Op == 222
+       or Op == 230 or Op == 238 or Op == 246 .
+  eq smImmediateSupported(Op) = false [owise] .
 
   op smImmediateAluGroup : Nat -> Nat .
   eq smImmediateAluGroup(198) = 0 .
@@ -443,17 +512,118 @@ mod GBC-SM83-TRANSITION is
   eq smImmediateAluGroup(Op) = 0 [owise] .
 
   op smImmediateRegs : SM83Regs Nat Nat -> SM83Regs .
+  ceq smImmediateRegs(Regs, Value, Op) =
+      smWrite8Reg(Regs, (Op quo 8) rem 8, Value)
+    if Op < 64 .
   eq smImmediateRegs(Regs, Value, Op) =
-     if Op < 64
-     then smWrite8Reg(Regs, (Op quo 8) rem 8, Value)
-     else smAluRegsResult(Regs, smImmediateAluGroup(Op), Value,
-                           smAluCarry(smImmediateAluGroup(Op), smF(Regs))) fi .
+     smAluRegsResult(Regs, smImmediateAluGroup(Op), Value,
+                     smAluCarry(smImmediateAluGroup(Op), smF(Regs))) [owise] .
 
   op smImmediateRam : SM83Regs GBStr Nat Nat -> GBStr .
-  eq smImmediateRam(Regs, RAM, Op, Value) =
-     if Op < 64 and (Op quo 8) rem 8 == 6
-     then replace(RAM, smHL(Regs), 1, p(Value rem 256))
-     else RAM fi .
+  ceq smImmediateRam(Regs, RAM, Op, Value) =
+      replace(RAM, smHL(Regs), 1, p(Value rem 256))
+    if Op < 64 and (Op quo 8) rem 8 == 6 .
+  eq smImmediateRam(Regs, RAM, Op, Value) = RAM [owise] .
+
+  *** 16-bit pair loads, increments/decrements, and ADD HL,rr.
+  op smLoad16Supported : Nat -> Bool .
+  ceq smLoad16Supported(Op) = true
+    if Op == 1 or Op == 17 or Op == 33 or Op == 49 .
+  eq smLoad16Supported(Op) = false [owise] .
+
+  op smPairIncDecSupported : Nat -> Bool .
+  ceq smPairIncDecSupported(Op) = true
+    if Op >= 3 and Op <= 59 and
+       (Op rem 16 == 3 or Op rem 16 == 11) .
+  eq smPairIncDecSupported(Op) = false [owise] .
+
+  op smPairAluSupported : Nat -> Bool .
+  ceq smPairAluSupported(Op) = true
+    if Op == 9 or Op == 25 or Op == 41 or Op == 57 .
+  eq smPairAluSupported(Op) = false [owise] .
+
+  op smPairIndex : Nat -> Nat .
+  eq smPairIndex(Op) = (Op quo 16) rem 4 .
+
+  op smPairIncDecMode : Nat -> Nat .
+  ceq smPairIncDecMode(Op) = 0 if Op rem 16 == 3 .
+  eq smPairIncDecMode(Op) = 1 [owise] .
+
+  op smPairStep : Nat Nat -> Nat .
+  eq smPairStep(0, Word) = (Word + 1) rem 65536 .
+  eq smPairStep(1, 0) = 65535 .
+  eq smPairStep(1, Word) = sd(Word, 1) [owise] .
+
+  op smPairIncDecRegs : SM83Regs Nat -> SM83Regs .
+  eq smPairIncDecRegs(Regs, Op) =
+     smSetPair(Regs, smPairIndex(Op),
+       smPairStep(smPairIncDecMode(Op),
+                  smPairValue(Regs, smPairIndex(Op)))) .
+
+  op smPairCpuValue : SM83Cpu Nat -> Nat .
+  eq smPairCpuValue(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), 0) =
+     smBC(Regs) .
+  eq smPairCpuValue(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), 1) =
+     smDE(Regs) .
+  eq smPairCpuValue(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), 2) =
+     smHL(Regs) .
+  eq smPairCpuValue(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), 3) = SP .
+  eq smPairCpuValue(CPU, Pair) = 0 [owise] .
+
+  op smPairIncDecCpu : SM83Cpu Nat -> SM83Cpu .
+  ceq smPairIncDecCpu(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), Op) =
+      smCpu(PC, smPairStep(smPairIncDecMode(Op), SP), Regs,
+            IME, Halted, Stopped, IE, IF)
+    if smPairIndex(Op) == 3 .
+  eq smPairIncDecCpu(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), Op) =
+     smCpu(PC, SP, smPairIncDecRegs(Regs, Op),
+           IME, Halted, Stopped, IE, IF) [owise] .
+
+  op smAddHlRegsValue : SM83Regs Nat -> SM83Regs .
+  eq smAddHlRegsValue(Regs, Word) =
+     smSetF(smSetHL(Regs, (smHL(Regs) + Word) rem 65536),
+       smFlagsByte(smFlagZ(smF(Regs)), 0,
+         if (smHL(Regs) rem 4096) + (Word rem 4096) >= 4096
+         then 1 else 0 fi,
+         if smHL(Regs) + Word >= 65536 then 1 else 0 fi)) .
+
+  op smLoad16Regs : SM83Regs Nat Nat -> SM83Regs .
+  eq smLoad16Regs(Regs, 3, Word) = Regs .
+  eq smLoad16Regs(Regs, Pair, Word) = smSetPair(Regs, Pair, Word) [owise] .
+
+  op smLoad16Cpu : SM83Cpu Nat Nat -> SM83Cpu .
+  ceq smLoad16Cpu(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+                  Op, Word) =
+      smCpu(PC, Word rem 65536, Regs, IME, Halted, Stopped, IE, IF)
+    if smPairIndex(Op) == 3 .
+  eq smLoad16Cpu(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+                 Op, Word) =
+     smCpu(PC, SP, smLoad16Regs(Regs, smPairIndex(Op), Word),
+           IME, Halted, Stopped, IE, IF) [owise] .
+
+  op smAddHlCpu : SM83Cpu Nat -> SM83Cpu .
+  eq smAddHlCpu(smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), Op) =
+     smCpu(PC, SP,
+       smAddHlRegsValue(Regs, smPairCpuValue(
+         smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+         smPairIndex(Op))), IME, Halted, Stopped, IE, IF) .
+
+  *** RST vectors are one-byte calls into the fixed window.
+  op smRstSupported : Nat -> Bool .
+  eq smRstSupported(Op) =
+     Op == 199 or Op == 207 or Op == 215 or Op == 223
+     or Op == 231 or Op == 239 or Op == 247 or Op == 255 .
+
+  op smRstVector : Nat -> Nat .
+  eq smRstVector(199) = 0 .
+  eq smRstVector(207) = 8 .
+  eq smRstVector(215) = 16 .
+  eq smRstVector(223) = 24 .
+  eq smRstVector(231) = 32 .
+  eq smRstVector(239) = 40 .
+  eq smRstVector(247) = 48 .
+  eq smRstVector(255) = 56 .
+  eq smRstVector(Op) = 0 [owise] .
 
   *** These opcodes already have dedicated rules below; all other legal
   *** opcodes are kept distinct from the generic base/CB semantics.
@@ -514,6 +684,10 @@ mod GBC-SM83-TRANSITION is
   op smCbValue : SM83Regs GBStr Nat -> Nat .
   eq smCbValue(Regs, RAM, Op) = smRead8(Regs, RAM, Op rem 8) .
 
+  op smCbCarry : Nat Nat -> Nat .
+  eq smCbCarry(0, F) = smFlagC(F) .
+  eq smCbCarry(Group, F) = 0 [owise] .
+
   op smCbNewValue : Nat Nat Nat Nat Nat -> Nat .
   *** Group 0 rotate/shift, group 1 BIT, group 2 RES, group 3 SET.
   eq smCbNewValue(0, Bit, Val, Carry, Result) =
@@ -541,25 +715,33 @@ mod GBC-SM83-TRANSITION is
   eq smCbRegsGo(Regs, RAM, Group, Bit, Index) =
      smSetF(smWrite8Reg(Regs, Index,
        smCbNewValue(Group, Bit, smCbValue(Regs, RAM, Index),
-                    if Group == 0 then smFlagC(smF(Regs)) else 0 fi,
+                    smCbCarry(Group, smF(Regs)),
                     smCbValue(Regs, RAM, Index))),
        smCbFlags(Regs, Group, Bit, smCbValue(Regs, RAM, Index),
                  smCbNewValue(Group, Bit, smCbValue(Regs, RAM, Index),
-                   if Group == 0 then smFlagC(smF(Regs)) else 0 fi,
+                   smCbCarry(Group, smF(Regs)),
                    smCbValue(Regs, RAM, Index)))) .
 
   op smCbRam : SM83Regs GBStr Nat -> GBStr .
-  eq smCbRam(Regs, RAM, Op) =
-     if Op rem 8 == 6 and Op quo 64 =/= 1
-     then replace(RAM, smHL(Regs), 1,
-          p(smCbNewValue(Op quo 64, (Op quo 8) rem 8,
-            smCbValue(Regs, RAM, Op rem 8),
-            if Op quo 64 == 0 then smFlagC(smF(Regs)) else 0 fi,
-            smCbValue(Regs, RAM, Op rem 8))))
-     else RAM fi .
+  ceq smCbRam(Regs, RAM, Op) =
+      replace(RAM, smHL(Regs), 1,
+        p(smCbNewValue(Op quo 64, (Op quo 8) rem 8,
+          smCbValue(Regs, RAM, Op rem 8),
+          smCbCarry(Op quo 64, smF(Regs)),
+          smCbValue(Regs, RAM, Op rem 8))))
+    if Op rem 8 == 6 and Op quo 64 =/= 1 .
+  eq smCbRam(Regs, RAM, Op) = RAM [owise] .
 
-  ops smExecBase smExecCB smExecImmediate smUnsupportedOp smIllegalOp
+  ops smExecBase smExecCB smExecImmediate smExecImmediate16 smExecPair
+      smExecPairAlu smExecRst smUnsupportedOp smIllegalOp
       smUnsupportedState smIllegalState : Nat -> SM83Phase [ctor] .
+
+  ops dispatchIllegal dispatchBase dispatchSpecial dispatchImmediate
+      dispatchImmediate16 dispatchPair dispatchPairAlu dispatchRst
+      dispatchUnsupported : -> SM83Dispatch [ctor] .
+  op smDispatchClass : Nat -> SM83Dispatch .
+  op smDispatchPhase : SM83Dispatch GBStr MBC1State SM83Cpu Nat
+                    -> SM83Phase .
 
   ops smFetch smExec : -> SM83Phase [ctor] .
   op smExecOp : Nat -> SM83Phase [ctor] .
@@ -587,23 +769,58 @@ mod GBC-SM83-TRANSITION is
   eq smMachineRam(smMachine(ROM, MBC, CPU, Phase, RAM)) = RAM .
 
   op smFetchMachine : GBStr MBC1State SM83Cpu -> SM83Phase .
+  ceq smFetchMachine(ROM, MBC, CPU) =
+      smInterruptOp(smInterruptPending(smIE(CPU), smIF(CPU)))
+    if smIME(CPU) == 1 and
+       smInterruptPending(smIE(CPU), smIF(CPU)) < 5 .
   eq smFetchMachine(ROM, MBC, CPU) =
-     if smIME(CPU) == 1 and
-        smInterruptPending(smIE(CPU), smIF(CPU)) < 5
-     then smInterruptOp(smInterruptPending(smIE(CPU), smIF(CPU)))
-     else smFetchDispatch(ROM, MBC, CPU,
-                          mbc1ReadRom(ROM, MBC, smPC(CPU))) fi .
+     smFetchDispatch(ROM, MBC, CPU,
+                     mbc1ReadRom(ROM, MBC, smPC(CPU))) [owise] .
+
+  *** Dispatch is an ordered family of conditional equations.  The first
+  *** applicable class wins; the final equation is the explicit fallback.
+  ceq smDispatchClass(Op) = dispatchIllegal
+    if smIsIllegal(Op) == true .
+  ceq smDispatchClass(Op) = dispatchBase
+    if smBaseSupported(Op) == true .
+  ceq smDispatchClass(Op) = dispatchSpecial
+    if smSpecialOpcode(Op) == true .
+  ceq smDispatchClass(Op) = dispatchImmediate
+    if smImmediateSupported(Op) == true .
+  ceq smDispatchClass(Op) = dispatchImmediate16
+    if smLoad16Supported(Op) == true .
+  ceq smDispatchClass(Op) = dispatchPair
+    if smPairIncDecSupported(Op) == true .
+  ceq smDispatchClass(Op) = dispatchPairAlu
+    if smPairAluSupported(Op) == true .
+  ceq smDispatchClass(Op) = dispatchRst
+    if smRstSupported(Op) == true .
+  eq smDispatchClass(Op) = dispatchUnsupported [owise] .
+
+  eq smDispatchPhase(dispatchIllegal, ROM, MBC, CPU, Op) =
+     smIllegalOp(Op) .
+  eq smDispatchPhase(dispatchBase, ROM, MBC, CPU, Op) =
+     smExecBase(Op) .
+  eq smDispatchPhase(dispatchSpecial, ROM, MBC, CPU, Op) =
+     smFetchPhase(Op, smCpuRegs(CPU)) .
+  eq smDispatchPhase(dispatchImmediate, ROM, MBC, CPU, Op) =
+     smExecImmediate(Op) .
+  eq smDispatchPhase(dispatchImmediate16, ROM, MBC, CPU, Op) =
+     smExecImmediate16(Op) .
+  eq smDispatchPhase(dispatchPair, ROM, MBC, CPU, Op) =
+     smExecPair(Op) .
+  eq smDispatchPhase(dispatchPairAlu, ROM, MBC, CPU, Op) =
+     smExecPairAlu(Op) .
+  eq smDispatchPhase(dispatchRst, ROM, MBC, CPU, Op) =
+     smExecRst(Op) .
+  eq smDispatchPhase(dispatchUnsupported, ROM, MBC, CPU, Op) =
+     smUnsupportedOp(Op) .
 
   op smFetchDispatch : GBStr MBC1State SM83Cpu Nat -> SM83Phase .
   eq smFetchDispatch(ROM, MBC, CPU, 203) =
      smExecCB(mbc1ReadRom(ROM, MBC, smPcNext(smPC(CPU), 1))) .
   eq smFetchDispatch(ROM, MBC, CPU, Op) =
-     if smIsIllegal(Op) then smIllegalOp(Op)
-     else if smBaseSupported(Op) then smExecBase(Op)
-     else if smSpecialOpcode(Op) then
-       smFetchPhase(Op, smCpuRegs(CPU))
-     else if smImmediateSupported(Op) then smExecImmediate(Op)
-     else smUnsupportedOp(Op) fi fi fi fi .
+     smDispatchPhase(smDispatchClass(Op), ROM, MBC, CPU, Op) .
 
   op smMachineValid : SM83Machine -> Bool .
   eq smMachineValid(smMachine(ROM, MBC, CPU, Phase, RAM)) =
@@ -676,18 +893,56 @@ mod GBC-SM83-TRANSITION is
   eq smMemoryIo(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Io .
   eq smMemoryHram(smMemory(Ext, Vram, Wram, Oam, Io, Hram)) = Hram .
 
+  ops smRomRegion smVramRegion smExtRamRegion smWramRegion smEchoRegion
+      smOamRegion smUnusableRegion smIoRegion smHramRegion smZeroRegion
+      : -> SM83MemoryRegion [ctor] .
+  op smMemoryRegion : Nat -> SM83MemoryRegion .
+  ceq smMemoryRegion(Address) = smRomRegion if Address < 32768 .
+  ceq smMemoryRegion(Address) = smVramRegion if Address < 40960 .
+  ceq smMemoryRegion(Address) = smExtRamRegion if Address < 49152 .
+  ceq smMemoryRegion(Address) = smWramRegion if Address < 57344 .
+  ceq smMemoryRegion(Address) = smEchoRegion if Address < 65024 .
+  ceq smMemoryRegion(Address) = smOamRegion if Address < 65184 .
+  ceq smMemoryRegion(Address) = smUnusableRegion if Address < 65280 .
+  ceq smMemoryRegion(Address) = smIoRegion if Address < 65408 .
+  ceq smMemoryRegion(Address) = smHramRegion if Address < 65535 .
+  eq smMemoryRegion(Address) = smZeroRegion [owise] .
+
+  op smMemoryReadRegion : GBStr MBC1State SM83Memory Nat
+                         SM83MemoryRegion -> Nat .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smRomRegion) =
+     mbc1ReadRom(ROM, MBC, Address) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smVramRegion) =
+     at(Vram, Address - 32768) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smExtRamRegion) =
+     mbc1ReadRam(Ext, MBC, Address) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smWramRegion) =
+     at(Wram, (Address - 49152) rem 8192) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smEchoRegion) =
+     at(Wram, (Address - 57344) rem 8192) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smOamRegion) =
+     at(Oam, Address - 65024) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address,
+       smUnusableRegion) = 255 .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smIoRegion) =
+     at(Io, Address - 65280) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smHramRegion) =
+     at(Hram, Address - 65408) .
+  eq smMemoryReadRegion(ROM, MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, smZeroRegion) = 0 .
+
   op smMemoryRead : GBStr MBC1State SM83Memory Nat -> Nat .
-  eq smMemoryRead(ROM, MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address) =
-     if Address < 32768 then mbc1ReadRom(ROM, MBC, Address)
-     else if Address < 40960 then at(Vram, Address - 32768)
-     else if Address < 49152 then mbc1ReadRam(Ext, MBC, Address)
-     else if Address < 57344 then at(Wram, (Address - 49152) rem 8192)
-     else if Address < 65024 then at(Wram, (Address - 57344) rem 8192)
-     else if Address < 65184 then at(Oam, Address - 65024)
-     else if Address < 65280 then 255
-     else if Address < 65408 then at(Io, Address - 65280)
-     else if Address < 65535 then at(Hram, Address - 65408)
-     else 0 fi fi fi fi fi fi fi fi fi .
+  eq smMemoryRead(ROM, MBC, Mem, Address) =
+     smMemoryReadRegion(ROM, MBC, Mem, Address, smMemoryRegion(Address)) .
 
   op smMemoryReadCpu : GBStr MBC1State SM83Memory SM83Cpu Nat -> Nat .
   eq smMemoryReadCpu(ROM, MBC, Mem, CPU, 65295) = smIF(CPU) .
@@ -711,58 +966,68 @@ mod GBC-SM83-TRANSITION is
   eq smMapWriteMbc(smMapWriteResult(MBC, Mem, Address, Value)) = MBC .
   eq smMapWriteMemory(smMapWriteResult(MBC, Mem, Address, Value)) = Mem .
 
-  eq smMapWrite(MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value) =
-     if Address < 32768
-     then smMapWriteResult(mbc1Write(MBC, Address, Value),
-                           smMemory(Ext, Vram, Wram, Oam, Io, Hram),
-                           Address, Value)
-     else if Address < 40960
-     then smMapWriteResult(MBC,
-                           smMemory(Ext, replace(Vram, Address - 32768, 1,
-                                                 p(Value rem 256)),
-                                    Wram, Oam, Io, Hram),
-                           Address, Value)
-     else if Address < 49152
-     then smMapWriteResult(MBC,
-                           smMemory(mbc1WriteRam(Ext, MBC, Address, Value),
-                                    Vram, Wram, Oam, Io, Hram),
-                           Address, Value)
-     else if Address < 57344
-     then smMapWriteResult(MBC,
-                           smMemory(Ext, Vram,
-                                    replace(Wram, (Address - 49152) rem 8192, 1,
-                                            p(Value rem 256)), Oam, Io, Hram),
-                           Address, Value)
-     else if Address < 65024
-     then smMapWriteResult(MBC,
-                           smMemory(Ext, Vram,
-                                    replace(Wram, (Address - 57344) rem 8192, 1,
-                                            p(Value rem 256)), Oam, Io, Hram),
-                           Address, Value)
-     else if Address < 65184
-     then smMapWriteResult(MBC,
-                           smMemory(Ext, Vram, Wram,
-                                    replace(Oam, Address - 65024, 1,
-                                            p(Value rem 256)), Io, Hram),
-                           Address, Value)
-     else if Address < 65280
-     then smMapWriteResult(MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram),
-                           Address, Value)
-     else if Address < 65408
-     then smMapWriteResult(MBC,
-                           smMemory(Ext, Vram, Wram, Oam,
-                                    replace(Io, Address - 65280, 1,
-                                            p(Value rem 256)), Hram),
-                           Address, Value)
-     else if Address < 65535
-     then smMapWriteResult(MBC,
-                           smMemory(Ext, Vram, Wram, Oam, Io,
-                                    replace(Hram, Address - 65408, 1,
-                                            p(Value rem 256))),
-                           Address, Value)
-     else smMapWriteResult(MBC, smMemory(Ext, Vram, Wram, Oam, Io, Hram),
-                           Address, Value)
-     fi fi fi fi fi fi fi fi fi .
+  op smMapWriteRegion : MBC1State SM83Memory Nat Nat
+                       SM83MemoryRegion -> SM83MapWrite .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smRomRegion) =
+     smMapWriteResult(mbc1Write(MBC, Address, Value),
+                      smMemory(Ext, Vram, Wram, Oam, Io, Hram),
+                      Address, Value) .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smVramRegion) =
+     smMapWriteResult(MBC,
+       smMemory(Ext, replace(Vram, Address - 32768, 1, p(Value rem 256)),
+                 Wram, Oam, Io, Hram), Address, Value) .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smExtRamRegion) =
+     smMapWriteResult(MBC,
+       smMemory(mbc1WriteRam(Ext, MBC, Address, Value),
+                 Vram, Wram, Oam, Io, Hram), Address, Value) .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smWramRegion) =
+     smMapWriteResult(MBC,
+       smMemory(Ext, Vram,
+         replace(Wram, (Address - 49152) rem 8192, 1, p(Value rem 256)),
+         Oam, Io, Hram), Address, Value) .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smEchoRegion) =
+     smMapWriteResult(MBC,
+       smMemory(Ext, Vram,
+         replace(Wram, (Address - 57344) rem 8192, 1, p(Value rem 256)),
+         Oam, Io, Hram), Address, Value) .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smOamRegion) =
+     smMapWriteResult(MBC,
+       smMemory(Ext, Vram, Wram,
+         replace(Oam, Address - 65024, 1, p(Value rem 256)), Io, Hram),
+       Address, Value) .
+  eq smMapWriteRegion(MBC, Mem, Address, Value, smUnusableRegion) =
+     smMapWriteResult(MBC, Mem, Address, Value) .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smIoRegion) =
+     smMapWriteResult(MBC,
+       smMemory(Ext, Vram, Wram, Oam,
+         replace(Io, Address - 65280, 1, p(Value rem 256)), Hram),
+       Address, Value) .
+  eq smMapWriteRegion(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io, Hram), Address, Value,
+       smHramRegion) =
+     smMapWriteResult(MBC,
+       smMemory(Ext, Vram, Wram, Oam, Io,
+         replace(Hram, Address - 65408, 1, p(Value rem 256))),
+       Address, Value) .
+  eq smMapWriteRegion(MBC, Mem, Address, Value, smZeroRegion) =
+     smMapWriteResult(MBC, Mem, Address, Value) .
+
+  eq smMapWrite(MBC, Mem, Address, Value) =
+     smMapWriteRegion(MBC, Mem, Address, Value, smMemoryRegion(Address)) .
 
   *** ------------------------------------------------------------------
   *** CPU/MBC transition rules
@@ -799,6 +1064,49 @@ mod GBC-SM83-TRANSITION is
              IME, Halted, Stopped, IE, IF), smFetch,
        smImmediateRam(Regs, RAM, Op,
          mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))))
+  [narrowing] .
+
+  rl [sm-immediate16-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecImmediate16(Op), RAM)
+  => smMachine(ROM, MBC,
+       smLoad16Cpu(
+         smCpu(smPcNext(PC, 3), SP, Regs, IME, Halted, Stopped, IE, IF),
+         Op,
+         mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+         + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2))),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-pair-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecPair(Op), RAM)
+  => smMachine(ROM, MBC,
+       smPairIncDecCpu(
+         smCpu(smPcNext(PC, 1), SP, Regs, IME, Halted, Stopped, IE, IF), Op),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-pair-alu-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecPairAlu(Op), RAM)
+  => smMachine(ROM, MBC,
+       smAddHlCpu(
+         smCpu(smPcNext(PC, 1), SP, Regs, IME, Halted, Stopped, IE, IF), Op),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-rst-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecRst(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smRstVector(Op), sd(SP, 2), Regs,
+             IME, Halted, Stopped, IE, IF), smFetch,
+       smStackPush(RAM, SP, smPcNext(PC, 1)))
   [narrowing] .
 
   rl [sm-base-execute] :
@@ -1054,10 +1362,14 @@ mod GBC-SM83-TRANSITION is
   op smWrite : MBC1State GBStr Nat Nat -> SM83Write [ctor] .
   op smWriteMbc : SM83Write -> MBC1State .
   op smWriteRam : SM83Write -> GBStr .
-  eq smWriteMbc(smWrite(MBC, RAM, Address, Value)) =
-     if Address < 32768 then mbc1Write(MBC, Address, Value) else MBC fi .
+  ceq smWriteMbc(smWrite(MBC, RAM, Address, Value)) =
+      mbc1Write(MBC, Address, Value)
+    if Address < 32768 .
+  eq smWriteMbc(smWrite(MBC, RAM, Address, Value)) = MBC [owise] .
+  ceq smWriteRam(smWrite(MBC, RAM, Address, Value)) = RAM
+    if Address < 32768 .
   eq smWriteRam(smWrite(MBC, RAM, Address, Value)) =
-     if Address < 32768 then RAM else replace(RAM, Address, 1, p(Value)) fi .
+     replace(RAM, Address, 1, p(Value)) [owise] .
 
   *** LD (a16),A.  Writes in 0000-7fff affect MBC1 rather than RAM.
   rl [sm-ld-a16-a] :

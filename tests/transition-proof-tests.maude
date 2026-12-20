@@ -64,8 +64,20 @@ fmod TRANSITION-FIXTURES is
   op smRlaRom : -> GBStr .
   eq smRlaRom = parseHex("17") .
 
+  op smLdHlRom : -> GBStr .
+  eq smLdHlRom = parseHex("21 34 12") .
+
+  op smIncBcRom : -> GBStr .
+  eq smIncBcRom = parseHex("03") .
+
+  op smAddHlRom : -> GBStr .
+  eq smAddHlRom = parseHex("09") .
+
+  op smRstRom : -> GBStr .
+  eq smRstRom = parseHex("cf") .
+
   op smUnsupportedRom : -> GBStr .
-  eq smUnsupportedRom = parseHex("01 34 12") .
+  eq smUnsupportedRom = parseHex("02") .
 
   op smIllegalRom : -> GBStr .
   eq smIllegalRom = parseHex("d3") .
@@ -117,6 +129,10 @@ mod TRANSITION-PROOF is
   op reachedImmAdd : -> ProofState [ctor] .
   op reachedRlca : -> ProofState [ctor] .
   op reachedRla : -> ProofState [ctor] .
+  op reachedLdHl : -> ProofState [ctor] .
+  op reachedIncBc : -> ProofState [ctor] .
+  op reachedAddHl : -> ProofState [ctor] .
+  op rstState : GBStr -> ProofState [ctor] .
   op reachedReti : -> ProofState [ctor] .
   op classifiedUnsupported : -> ProofState [ctor] .
   op classifiedIllegal : -> ProofState [ctor] .
@@ -137,6 +153,9 @@ mod TRANSITION-PROOF is
   op proofImmAdd : -> ProofState [ctor] .
   op proofRlca : -> ProofState [ctor] .
   op proofRla : -> ProofState [ctor] .
+  op proofLdHl : -> ProofState [ctor] .
+  op proofIncBc : -> ProofState [ctor] .
+  op proofAddHl : -> ProofState [ctor] .
   op proofReti : -> ProofState [ctor] .
   op goodMbc : -> ProofState [ctor] .
   op goodCpu : -> ProofState [ctor] .
@@ -240,6 +259,29 @@ mod TRANSITION-PROOF is
        smCpu(1, 16, smRegs(1, 0, 0, 0, 0, 0, 0, 0),
              IME, Halted, Stopped, IE, IF), smFetch, RAM)
      => reachedRla [narrowing] .
+  rl [ld-hl-observer] :
+     smMachine(ROM, MBC,
+       smCpu(3, 16, smRegs(0, 0, 0, 0, 0, 0, 18, 52),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedLdHl [narrowing] .
+  rl [inc-bc-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 48, 1, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedIncBc [narrowing] .
+  rl [add-hl-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 128, 1, 0, 0, 0, 2, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedAddHl [narrowing] .
+  rl [rst-observer] :
+     smMachine(ROM, MBC,
+       smCpu(8, 14, smRegs(0, 0, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => rstState(RAM) [narrowing] .
+  rl [rst-stack-observer] :
+     rstState(RAM) => goal(at(RAM, 14) == 1 and at(RAM, 15) == 0)
+     [narrowing] .
   rl [reti-observer] :
      smMachine(ROM, MBC,
        smCpu(4660, 16, smRegs(A, F, B, C, D, E, H, L), 1, 0, Stopped, IE, IF),
@@ -269,6 +311,9 @@ mod TRANSITION-PROOF is
   rl [observer-imm-add] : reachedImmAdd => proofImmAdd [narrowing] .
   rl [observer-rlca] : reachedRlca => proofRlca [narrowing] .
   rl [observer-rla] : reachedRla => proofRla [narrowing] .
+  rl [observer-ld-hl] : reachedLdHl => proofLdHl [narrowing] .
+  rl [observer-inc-bc] : reachedIncBc => proofIncBc [narrowing] .
+  rl [observer-add-hl] : reachedAddHl => proofAddHl [narrowing] .
   rl [observer-reti] : reachedReti => proofReti [narrowing] .
   rl [finish-jp] : proofJp => proved [narrowing] .
   rl [finish-ld-a] : proofLdA => proved [narrowing] .
@@ -287,6 +332,9 @@ mod TRANSITION-PROOF is
   rl [finish-imm-add] : proofImmAdd => proved [narrowing] .
   rl [finish-rlca] : proofRlca => proved [narrowing] .
   rl [finish-rla] : proofRla => proved [narrowing] .
+  rl [finish-ld-hl] : proofLdHl => proved [narrowing] .
+  rl [finish-inc-bc] : proofIncBc => proved [narrowing] .
+  rl [finish-add-hl] : proofAddHl => proved [narrowing] .
   rl [finish-reti] : proofReti => proved [narrowing] .
 endm
 
@@ -480,6 +528,32 @@ search [1,8] in TRANSITION-PROOF :
 vu-narrow [1,8] in TRANSITION-PROOF :
   smStartRegs(smRlaRom, 0, 16, smRegs(0, 16, 0, 0, 0, 0, 0, 0))
   =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smLdHlRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smLdHlRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncBcRom, 0, 16, smRegs(0, 48, 0, 255, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncBcRom, 0, 16, smRegs(0, 48, 0, 255, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smAddHlRom, 0, 16, smRegs(0, 128, 1, 0, 0, 0, 1, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smAddHlRom, 0, 16, smRegs(0, 128, 1, 0, 0, 0, 1, 0))
+  =>* proved .
+
+search [1,6] in TRANSITION-PROOF :
+  smStart(smRstRom, 0, 16) =>* proved .
+vu-narrow [1,6] in TRANSITION-PROOF :
+  smStart(smRstRom, 0, 16) =>* proved .
 
 search [1,6] in TRANSITION-PROOF : smRetiStart =>* proved .
 vu-narrow [1,6] in TRANSITION-PROOF : smRetiStart =>* proved .

@@ -92,8 +92,10 @@ reachability. CFG analysis starts from caller-supplied entries and a budget.
 `gbc-sm83-transition.maude` is a third, system-level layer. It imports the CFG
 metadata but owns an explicit abstract machine state and rewrite rules for a
 bounded subset of CPU/MBC1 behavior. It is useful for proof fixtures about
-fetch, selected execution, flags, stack, interrupts, and bank effects; it does
-not turn the CFG into a complete emulator.
+fetch, selected 8-bit and 16-bit execution, RST stack/vector effects, flags,
+stack, interrupts, and bank effects. Opcode and address-region selection use
+ordered equations/conditional equations rather than nested dispatch ladders;
+this still does not turn the CFG into a complete emulator.
 
 ## 3. Address and bank vocabulary
 
@@ -156,7 +158,7 @@ obligations. Each former ground assertion is a pair of proof queries:
 concrete BFS `search` and direct term-to-term `vu-narrow`. Additional symbolic
 projection/branch obligations cover variable-bearing invariants. The runner
 currently executes 626 queries in each mode. The transition proof suite adds
-38 `search` and 37 `vu-narrow` bounded system-level obligations, and the
+42 `search` and 41 `vu-narrow` bounded system-level obligations, and the
 counterexample suite adds three expected no-solution checks. `tests/run-tests.sh`
 rejects:
 

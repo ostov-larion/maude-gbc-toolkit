@@ -31,12 +31,13 @@ The current regression snapshot is:
 | Suite | Result |
 |---|---:|
 | `tests/toolkit-tests.maude` | 626 `search` + 626 `vu-narrow` = 1,252 proof witnesses |
-| `tests/transition-proof-tests.maude` | 38 `search` + 37 `vu-narrow` = 75 proof witnesses |
+| `tests/transition-proof-tests.maude` | 42 `search` + 41 `vu-narrow` = 83 proof witnesses |
 | `tests/transition-counterexample-tests.maude` | 3 expected `No solution` results |
 
 The transition suite covers ground paths and symbolic projections for MBC1
-mapping, memory-map helpers, interrupt dispatch, selected control flow, the
-generic base/CB groups, and explicit unsupported/illegal classification.
+mapping, equation-based memory-map helpers, interrupt dispatch, selected control
+flow, generic base/CB groups, selected 16-bit pair operations, RST stack/vector
+behavior, and explicit unsupported/illegal classification.
 
 ## Machine state
 
@@ -97,7 +98,9 @@ The current generic base rule covers:
 - `0x80–0xBF` `ADD`, `ADC`, `SUB`, `SBC`, `AND`, `XOR`, `OR`, and `CP` register/
   `(HL)` groups;
 - Z/N/H/C updates for those 8-bit arithmetic and ALU groups;
-- `(HL)` reads and writes using the bounded RAM image.
+- `(HL)` reads and writes using the bounded RAM image;
+- ordered equation/conditional-equation dispatch for opcode classes and
+  address-space regions, avoiding nested opcode or address ladders.
 
 The CB rule covers all second-byte group shapes through common helpers:
 
@@ -107,14 +110,20 @@ The CB rule covers all second-byte group shapes through common helpers:
 
 The current proof fixtures exercise a CB rotate, CB `BIT`, base and immediate
 `LD`, register and immediate ALU operations, `INC`, `DEC`, accumulator rotates,
-and `RETI`. The PC model advances by one byte for a base operation and by two
-bytes for an immediate or CB operation; this is not a timing model.
+`LD HL,d16`, `INC BC`, `ADD HL,rr`, `RST 08`, and `RETI`. The PC model advances
+by one byte for a base or RST operation, by two bytes for an immediate or CB
+operation, and by three bytes for a 16-bit immediate load; this is not a timing
+model.
 
 ### Dedicated and classified opcodes
 
 Selected dedicated rules remain separate from the generic groups, including
 `NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, conditional/unconditional `JP`, `CALL`,
-`RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, and `LD (a16),A`.
+`RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, and `LD (a16),A`. Selected pair
+phases implement `LD BC/DE/HL/SP,d16`, `INC/DEC rr`, and `ADD HL,rr`; the RST
+phase pushes the return PC to bounded RAM and jumps to the fixed vector. These
+are selected fixtures, not a claim that all stack or pair instructions are
+complete.
 
 An opcode not covered by a dedicated or generic rule is classified explicitly
 as `smUnsupportedState(opcode)`. Metadata-marked illegal opcodes enter
