@@ -15,7 +15,7 @@
 ***    * direct tile TSV dump с raw bytes и pixel indices;
 ***    * CGB tile maps: bank, X/Y flip, palette index, priority byte;
 ***    * PPM/PNG output with integer nearest-neighbour pixel-perfect scaling;
-***    * PNG is encoded here with stored DEFLATE blocks, no Python/library
+***    * PNG is encoded here with stored DEFLATE blocks, no external library
 ***      dependency is required.
 ***
 ******************************************************************************

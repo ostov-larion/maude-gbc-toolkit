@@ -16,6 +16,22 @@ A practical workflow is:
 6. run a regression or independent validation command;
 7. label observations as probes, hypotheses, or externally confirmed facts.
 
+For a single Maude batch process covering steps 1–5, edit the settings in
+`gbc-rom-report-file.maude`: `reportRomPath`, `reportEntries`,
+`reportBudget`, and `reportDisasm*`. Then run:
+
+```sh
+cd /home/user/maude-gbc-toolkit/maude
+maude -allow-files -no-banner gbc-rom-report-file.maude
+```
+
+The report contains header/checksum facts, an optional linear disassembly
+probe, and a bounded explicit-entry CFG with its seeds and instruction/
+edge/state counts. Set `reportDisasmLimit` to zero to disable the linear probe
+and `reportBudget` to zero to disable CFG exploration. The output is a bounded
+probe, not proof that a seed is live code or that a whole bank is code. All
+rules and settings are in Maude; no driver-language logic is involved.
+
 For a repository checkout, run from the `maude/` directory because the
 source files use relative `load` statements:
 
@@ -54,9 +70,16 @@ normal and multi-chunk paths, plus error checks.
 
 A hex or binary probe can then use `gbImageLen(romImage)`,
 `sm83ImageDecodeOne(romImage, file, cpu, bank)`, and
-`sm83ImageAnalyze(romImage, file, cpu, bank, budget)`. The image source removes
-the full-ROM `GBStr` expansion from the CFG path, but analysis is still bounded,
-requires explicit entries, and does not infer code/data or dynamic MBC states.
+`sm83ImageAnalyze(romImage, file, cpu, bank, budget)`. Image-backed header
+and checksum probes are in `gbc-image-header.maude`; they read the small
+header window and sum the global checksum in bounded chunks rather than
+constructing a full recursive `GBStr`. `gbc-rom-report.maude` composes these
+probes with image disassembly and CFG output. The image source removes the
+full-ROM `GBStr` expansion from the analysis path, but analysis is still
+bounded, requires explicit entries, and does not infer code/data or dynamic
+MBC states. A physically truncated instruction is marked `truncated` by the
+image CFG instead of being padded with fabricated bytes. Image disassembly
+rows carry an explicit `complete`/`truncated` status column.
 
 `gbc-cfg.maude` loads the SM83, banked, header, core, bits and standard-library
 dependencies. The conceptual dependency order is listed below; the exact
@@ -75,7 +98,10 @@ gbc-core
   -> gbc-sm83
   -> gbc-cfg
   -> gbc-rom-image -> gbc-cfg-image
+  -> gbc-image-header (image-backed header/checksum probes)
+  -> gbc-rom-report (combines image header and image CFG)
   -> gbc-rom-file -> gbc-rom-cfg-file (native FILE source, `erew`)
+  -> gbc-rom-report-file (standalone Maude batch entry point)
   -> gbc-sm83-transition (separate `mod`/`rl` layer when state execution is needed)
   -> optional text, graphics, font, music, or game profile
 ```
@@ -183,8 +209,9 @@ concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
 for 1,252 proof witnesses. The transition suite adds 59 `search` and 58
 `vu-narrow` bounded obligations, for 117 additional witnesses. The opcode
 coverage suite adds 409 queries in each mode, including 20 inventory checks and
-399 generic-base/CB dispatch witnesses. The image suite adds 4 queries in each
-mode for compact image access and image-backed CFG. The separate counterexample
+399 generic-base/CB dispatch witnesses. The image suite adds 9 queries in each
+mode for compact image access, flat/image header parity, image disassembly,
+truncated CFG diagnostics, and report composition. The separate counterexample
 suite expects three `No solution` results. The validated full run has no unexpected
 no-solution obligations, warnings, or fatal errors. Treat these counts as a
 snapshot of the current suite, not as a universal guarantee after local edits.

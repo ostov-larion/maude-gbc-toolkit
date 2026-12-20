@@ -70,7 +70,10 @@ inferred from bytes.
 | `gbc-music-profile.maude` | explicit engine command tables, rows, layouts and compression |
 | `gbc-font.maude` | BDF/PSF/raw font parsing and tile insertion |
 | `gbc-rom-image.maude` | compact hex or native-binary ROM image with bounded byte windows |
-| `gbc-cfg-image.maude` | image-backed explicit-entry CFG adapter |
+| `gbc-image-header.maude` | image-backed title, header fields, and chunked checksum probes |
+| `gbc-cfg-image.maude` | image-backed disassembly and explicit-entry CFG adapter |
+| `gbc-rom-report.maude` | composable bounded header/disassembly/CFG report |
+| `gbc-rom-report-file.maude` | standalone Maude batch report entry point |
 | `gbc-rom-file.maude` | Maude `FILE` external-object binary ROM reader |
 | `gbc-rom-cfg-file.maude` | binary reader plus image-backed CFG dependencies |
 
@@ -103,6 +106,26 @@ passed to `sm83ImageAnalyze` after the external rewrite has completed. The
 analysis remains bounded and explicit-entry; file loading does not infer
 code/data boundaries, dynamic MBC snapshots, or a complete full-ROM CFG.
 
+### Standalone Maude batch report
+
+`gbc-rom-report-file.maude` is a standalone Maude input file, not a driver
+program. Edit its `reportRomPath`, `reportEntries`, `reportBudget`, and
+`reportDisasm*` settings, then run one Maude process:
+
+```sh
+cd /home/user/maude-gbc-toolkit/maude
+maude -allow-files -no-banner gbc-rom-report-file.maude
+```
+
+The file contains the `erew` command and the rules adapting `gbFileLoaded`
+to `runResult(String)` or `gbFileFailed` to `runError(String)`. There is no driver-language logic in this path. The default seeds
+are reset plus the five interrupt-vector candidates; an explicit `smEntry`
+list replaces them. The report keeps header facts, linear disassembly, and
+syntactic CFG separate, and records invalid, dynamic, illegal, and physically
+truncated edges as diagnostics. It does not infer code/data boundaries or
+dynamic MBC state. CFG and linear disassembly are bounded; the global
+checksum remains a full-image scan.
+
 ### SM83 layer
 
 `gbc-sm83.maude` contains:
@@ -118,6 +141,11 @@ code/data boundaries, dynamic MBC snapshots, or a complete full-ROM CFG.
 
 `gbc-cfg.maude` is a separate layer so linear decoding does not imply
 reachability. CFG analysis starts from caller-supplied entries and a budget.
+The image variant also provides linear/range disassembly and marks a
+physically truncated instruction as `truncated` instead of fetching zero
+bytes beyond the image during CFG exploration. Image disassembly TSV adds a
+`complete`/`truncated` status column so an absent operand byte is not confused
+with a real zero.
 
 `gbc-sm83-transition.maude` is a third, system-level layer. It imports the CFG
 metadata but owns an explicit abstract machine state and rewrite rules for a
@@ -190,11 +218,12 @@ concrete BFS `search` and direct term-to-term `vu-narrow`. Additional symbolic
 projection/branch obligations cover variable-bearing invariants. The runner
 executes 626 functional queries in each mode, 59 transition `search` plus 58
 transition `vu-narrow` obligations, 409 opcode-coverage queries in each mode,
-and 4 compact-image `search` plus 4 compact-image `vu-narrow` obligations. The
-counterexample suite adds three expected no-solution checks.
-`tests/run-tests.sh` also exercises the native binary loader with `.gb` and
-`.gbc` fixtures, a 65,537-byte chunk/EOF file, open-error handling, forced
-read-error handling, and one compact image-backed CFG observation. It rejects:
+and 9 compact-image/header/CFG/report `search` plus 9 corresponding
+`vu-narrow` obligations. The counterexample suite adds three expected
+no-solution checks. `tests/run-tests.sh` also exercises the native binary
+loader with `.gb` and `.gbc` fixtures, a 65,537-byte chunk/EOF file,
+open-error handling, forced read-error handling, and compact image-backed
+CFG/report observations. It rejects:
 
 - missing proof witnesses;
 - no-solution obligations;

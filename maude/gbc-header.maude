@@ -47,6 +47,7 @@ fmod GBC-HEADER is
   var  N   : Nat .
   var  X   : String .
   var  B   : Bool .
+  vars K I Last : Nat .
 
   *** ------------------------------------------------------------------
   *** Поля заголовка
@@ -55,10 +56,24 @@ fmod GBC-HEADER is
   op gbTitleRaw : GBStr -> GBStr .
   eq gbTitleRaw(ROM) = slice(ROM, 308, 15) .
 
+  *** Remove only zero bytes at the end of the title.  A leading or
+  *** interior zero is data (and must not erase the rest of the title).
+  *** The accumulator is the number of bytes through the last non-zero
+  *** byte; taking that prefix keeps the operation linear on the 15-byte
+  *** title field without needing reverse/AC concatenation.
+  op trimLengthGo : GBStr Nat Nat -> Nat .
+  eq trimLengthGo(eps, I, Last) = Last .
+  eq trimLengthGo(p(0) ∙ ROM, I, Last) =
+     trimLengthGo(ROM, s(I), Last) .
+  ceq trimLengthGo(p(K) ∙ ROM, I, Last) =
+     trimLengthGo(ROM, s(I), s(I))
+     if K =/= 0 .
+
+  op trimLength : GBStr -> Nat .
+  eq trimLength(ROM) = trimLengthGo(ROM, 0, 0) .
+
   op trimZeros : GBStr -> GBStr .
-  eq trimZeros(eps) = eps .
-  eq trimZeros(p(0) ∙ ROM) = eps .
-  eq trimZeros(p(K) ∙ ROM) = p(K) ∙ trimZeros(ROM) [owise] .
+  eq trimZeros(ROM) = take(ROM, trimLength(ROM)) .
 
   op gbTitle : GBStr -> String .
   eq gbTitle(ROM) = str(trimZeros(gbTitleRaw(ROM))) .
@@ -107,7 +122,6 @@ fmod GBC-HEADER is
   *** ------------------------------------------------------------------
   *** Header checksum: x = 0; для i = 0x134..0x14C (25 байт): x = x - b - 1 (mod 256).
   *** Эквивалентно: x = (256 - ((sum(b) + 25) mod 256)) mod 256.
-  vars K : Nat .
   op hdrChecksumCalc : GBStr -> Nat .
   eq hdrChecksumCalc(ROM) =
      (256 - ((sumBytes(slice(ROM, 308, 25)) + 25) rem 256)) rem 256 .
@@ -115,7 +129,7 @@ fmod GBC-HEADER is
   *** Глобальная контрольная сумма: сумма всех байт ROM, кроме 0x14E-0x14F.
   op globalChecksumCalc : GBStr -> Nat .
   eq globalChecksumCalc(ROM) =
-     (sumBytes(ROM) - at(ROM, 334) - at(ROM, 335)) rem 65536 .
+     sd(sd(sumBytes(ROM) + 131072, at(ROM, 334)), at(ROM, 335)) rem 65536 .
 
   op hdrChecksumOk : GBStr -> Bool .
   eq hdrChecksumOk(ROM) = hdrChecksumCalc(ROM) == gbHeaderChecksum(ROM) .

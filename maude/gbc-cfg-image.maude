@@ -18,7 +18,7 @@ fmod GBC-CFG-IMAGE is
   protecting GBC-ROM-IMAGE .
 
   vars Image : GBImage .
-  vars File Cpu Bank TargetCpu TargetBank TargetFile Limit Budget : Nat .
+  vars File Cpu Bank TargetCpu TargetBank TargetFile Limit Budget Need N : Nat .
   vars Source DestCpu DestBank Len Target RB RAMB EN : Nat .
   vars Name Kind : String .
   var Instr : SM83Instr .
@@ -50,12 +50,92 @@ fmod GBC-CFG-IMAGE is
   eq sm83ImageSpecAt(Image, File) =
      smSpecAt(gbImageBytes(Image, File, 3), 0) .
 
+  *** CB instructions need two bytes even when the second byte is absent;
+  *** sm83ImageSpecAt deliberately keeps its visible CB<missing> diagnostic.
+  op sm83ImageEncodedLength : GBImage Nat -> Nat .
+  eq sm83ImageEncodedLength(Image, File) =
+     if gbImageAt(Image, File) == 203 then 2
+     else smSpecLength(smSpecFor(gbImageAt(Image, File))) fi .
+
   op sm83ImageDecodeOne : GBImage Nat Nat Nat -> SM83Instr .
   eq sm83ImageDecodeOne(Image, File, Cpu, Bank) =
      smInstr(File, Cpu, Bank,
-       gbImageBytes(Image, File,
-         smSpecLength(sm83ImageSpecAt(Image, File))),
+       gbImageBytes(Image, File, sm83ImageEncodedLength(Image, File)),
        sm83ImageSpecAt(Image, File)) .
+
+  op sm83ImageInstrComplete : GBImage SM83Instr -> Bool .
+  eq sm83ImageInstrComplete(Image,
+                            smInstr(File, Cpu, Bank, Bytes, Spec)) =
+     (File + sm83ImageEncodedLength(Image, File) <= gbImageLen(Image)) and
+     (gbLen(Bytes) == sm83ImageEncodedLength(Image, File)) .
+
+  *** Image-backed deterministic linear disassembly.  As in the flat API,
+  *** the final instruction may be physically truncated; CFG exploration
+  *** below treats that case explicitly instead of inventing successors.
+  op sm83ImageDisasmGo : GBImage Nat Nat Nat Nat -> SM83Code .
+  eq sm83ImageDisasmGo(Image, File, Cpu, Bank, 0) = smNil .
+  ceq sm83ImageDisasmGo(Image, File, Cpu, Bank, N) = smNil
+     if File >= gbImageLen(Image) .
+  ceq sm83ImageDisasmGo(Image, File, Cpu, Bank, N) =
+     sm83ImageDecodeOne(Image, File, Cpu, Bank) smcat
+     sm83ImageDisasmGo(Image,
+        File + sm83ImageEncodedLength(Image, File),
+        (Cpu + sm83ImageEncodedLength(Image, File)) rem 65536,
+        Bank, sd(N, 1))
+     if File < gbImageLen(Image) /\ N > 0 .
+
+  op sm83ImageDisasm : GBImage Nat Nat Nat Nat -> SM83Code .
+  eq sm83ImageDisasm(Image, File, Cpu, Bank, N) =
+     sm83ImageDisasmGo(Image, File, Cpu, Bank, N) .
+
+  op sm83ImageRangeBytes : GBImage Nat Nat Nat -> GBStr .
+  eq sm83ImageRangeBytes(Image, File, Need, Limit) =
+     take(gbImageBytes(Image, File, Need), Limit) .
+
+  op sm83ImageDisasmRangeGo : GBImage Nat Nat Nat Nat -> SM83Code .
+  eq sm83ImageDisasmRangeGo(Image, File, Cpu, Bank, 0) = smNil .
+  ceq sm83ImageDisasmRangeGo(Image, File, Cpu, Bank, Limit) = smNil
+     if File >= gbImageLen(Image) .
+  ceq sm83ImageDisasmRangeGo(Image, File, Cpu, Bank, Limit) =
+     smInstr(File, Cpu, Bank,
+       sm83ImageRangeBytes(Image, File,
+         sm83ImageEncodedLength(Image, File), Limit),
+       sm83ImageSpecAt(Image, File))
+     if File < gbImageLen(Image) /\
+        (sm83ImageEncodedLength(Image, File) > Limit or
+         File + sm83ImageEncodedLength(Image, File) > gbImageLen(Image)) .
+  ceq sm83ImageDisasmRangeGo(Image, File, Cpu, Bank, Limit) =
+     sm83ImageDecodeOne(Image, File, Cpu, Bank) smcat
+     sm83ImageDisasmRangeGo(Image,
+        File + sm83ImageEncodedLength(Image, File),
+        (Cpu + sm83ImageEncodedLength(Image, File)) rem 65536,
+        Bank, sd(Limit, sm83ImageEncodedLength(Image, File)))
+     if File < gbImageLen(Image) /\
+        Limit >= sm83ImageEncodedLength(Image, File) /\
+        File + sm83ImageEncodedLength(Image, File) <= gbImageLen(Image) .
+
+  op sm83ImageDisasmRange : GBImage Nat Nat Nat Nat -> SM83Code .
+  eq sm83ImageDisasmRange(Image, File, Cpu, Bank, Limit) =
+     sm83ImageDisasmRangeGo(Image, File, Cpu, Bank, Limit) .
+
+  *** TSV with an explicit completeness column for image reports.  The
+  *** operand text intentionally retains the decoder's visible zero for an
+  *** absent byte, but the status prevents that zero being mistaken for a
+  *** real immediate.
+  op sm83ImageInstrTsv : GBImage SM83Instr -> String .
+  eq sm83ImageInstrTsv(Image, smInstr(File, Cpu, Bank, Bytes, Spec)) =
+     "0x" + hex8(File) + char(9) + "0x" + hex4(Cpu) + char(9) +
+     string(Bank, 10) + char(9) + dump(Bytes) + char(9) +
+     smSpecName(Spec) + smOperandText(Bytes, Cpu, Spec) + char(9) +
+     (if sm83ImageInstrComplete(Image, smInstr(File, Cpu, Bank, Bytes, Spec))
+      then "complete" else "truncated" fi) + char(10) .
+
+  op sm83ImageCodeTsv : GBImage SM83Code -> String .
+  eq sm83ImageCodeTsv(Image, smNil) = "" .
+  eq sm83ImageCodeTsv(Image,
+      smInstr(File, Cpu, Bank, Bytes, Spec) smcat Code) =
+     sm83ImageInstrTsv(Image, smInstr(File, Cpu, Bank, Bytes, Spec)) +
+     sm83ImageCodeTsv(Image, Code) .
 
   *** ==================================================================
   *** 2. Image-backed edge construction
@@ -89,10 +169,10 @@ fmod GBC-CFG-IMAGE is
 
   op sm83ImageEdgeFall : GBImage SM83Instr String -> SM83Edges .
   eq sm83ImageEdgeFall(Image,
-                       smInstr(Source, Cpu, Bank, Bytes, Spec), Kind) =
+      smInstr(Source, Cpu, Bank, Bytes, Spec), Kind) =
      sm83ImageEdgeTarget(Image,
        smInstr(Source, Cpu, Bank, Bytes, Spec),
-       Cpu + gbLen(Bytes), Bank, Kind) .
+       (Cpu + smSpecLength(Spec)) rem 65536, Bank, Kind) .
 
   op sm83ImageInstrEdges : GBImage SM83Instr -> SM83Edges .
   eq sm83ImageInstrEdges(Image,
@@ -192,7 +272,8 @@ fmod GBC-CFG-IMAGE is
                     Seen, Code, Edges, Budget) =
      if File >= gbImageLen(Image) or smSeenHas(File, Cpu, Bank, Seen) then
        smImageExplore(Image, RestEntries, Seen, Code, Edges, Budget)
-     else
+     else if sm83ImageInstrComplete(Image,
+                                    sm83ImageDecodeOne(Image, File, Cpu, Bank)) then
        smImageExplore(Image,
          smEdgesEntries(sm83ImageInstrEdges(Image,
            sm83ImageDecodeOne(Image, File, Cpu, Bank))) smEntryCat RestEntries,
@@ -201,7 +282,15 @@ fmod GBC-CFG-IMAGE is
          sm83ImageInstrEdges(Image,
            sm83ImageDecodeOne(Image, File, Cpu, Bank)) smEdgeCat Edges,
          sd(Budget, 1))
-     fi .
+     else
+       *** A physically truncated instruction is evidence of a boundary or
+       *** damage, not permission to fetch zero bytes beyond the image.
+       smImageExplore(Image, RestEntries,
+         smSeen(File, Cpu, Bank, Seen),
+         sm83ImageDecodeOne(Image, File, Cpu, Bank) smcat Code,
+         smUnknownEdge(File, "truncated") smEdgeCat Edges,
+         sd(Budget, 1))
+     fi fi .
 
   op sm83ImageAnalyze : GBImage Nat Nat Nat Nat -> SM83Analysis .
   eq sm83ImageAnalyze(Image, File, Cpu, Bank, Budget) =

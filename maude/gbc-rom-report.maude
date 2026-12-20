@@ -1,0 +1,114 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-rom-report.maude
+***
+***  Composable, bounded triage report for a compact GBImage.
+***
+***  This is a presentation layer, not another analysis heuristic.  It keeps
+***  header facts, linear disassembly probes, and explicit-entry syntactic CFG
+*** separate.  Dynamic, illegal, invalid, and physically truncated edges are
+*** retained as diagnostics rather than silently discarded.  CFG and linear
+*** disassembly have explicit bounds; the global checksum is a full-image scan.
+***
+******************************************************************************
+
+load gbc-cfg-image.maude .
+load gbc-image-header.maude .
+
+fmod GBC-ROM-REPORT is
+  protecting GBC-CFG-IMAGE .
+  protecting GBC-ROM-IMAGE-HEADER .
+
+  var Image : GBImage .
+  var Entries : SM83Entries .
+  var Analysis : SM83Analysis .
+  var Code : SM83Code .
+  var Edges RestEdges : SM83Edges .
+  var Seen RestSeen : SM83Seen .
+  var RestEntries : SM83Entries .
+  var Bytes : GBStr .
+  var Spec : SM83Spec .
+  vars File Cpu Bank Source Dest TargetCpu TargetBank : Nat .
+  vars Limit Budget DisasmFile DisasmCpu DisasmBank DisasmLimit : Nat .
+  var Kind : String .
+
+  op gbCodeCount : SM83Code -> Nat .
+  eq gbCodeCount(smNil) = 0 .
+  eq gbCodeCount(smInstr(File, Cpu, Bank, Bytes, Spec) smcat Code) =
+     1 + gbCodeCount(Code) .
+
+  op gbEdgeCount : SM83Edges -> Nat .
+  eq gbEdgeCount(smEdgeNil) = 0 .
+  eq gbEdgeCount(smEdge(Source, Dest, TargetCpu, TargetBank, Kind)
+                 smEdgeCat RestEdges) = 1 + gbEdgeCount(RestEdges) .
+  eq gbEdgeCount(smUnknownEdge(Source, Kind) smEdgeCat RestEdges) =
+     1 + gbEdgeCount(RestEdges) .
+  eq gbEdgeCount(smInvalidEdge(Source, TargetCpu, Kind) smEdgeCat RestEdges) =
+     1 + gbEdgeCount(RestEdges) .
+
+  op gbSeenCount : SM83Seen -> Nat .
+  eq gbSeenCount(smSeenNil) = 0 .
+  eq gbSeenCount(smSeen(File, Cpu, Bank, RestSeen)) =
+     1 + gbSeenCount(RestSeen) .
+
+  op gbAnalysisSummary : SM83Analysis -> String .
+  eq gbAnalysisSummary(smAnalysis(Code, Edges, Seen)) =
+     "instructions=" + string(gbCodeCount(Code), 10) +
+     " edges=" + string(gbEdgeCount(Edges), 10) +
+     " states=" + string(gbSeenCount(Seen), 10) .
+
+  op gbEntriesTsv : SM83Entries -> String .
+  eq gbEntriesTsv(smEntryNil) = "" .
+  eq gbEntriesTsv(smEntry(File, Cpu, Bank) smEntryCat RestEntries) =
+     "seed file=0x" + hex8(File) + " cpu=0x" + hex4(Cpu) +
+     " bank=" + string(Bank, 10) + "\n" +
+     gbEntriesTsv(RestEntries) .
+
+  op gbReportHeader : GBImage -> String .
+  eq gbReportHeader(Image) =
+     "== HEADER ==\n" +
+     "bytes=" + string(gbImageLen(Image), 10) +
+     " banks=" + string(gbImageLen(Image) quo 16384, 10) + "\n" +
+     gbImageHeaderInfo(Image) + "\n" +
+     gbImageSizeInfo(Image) + "\n" .
+
+  op gbReportDisasm : GBImage Nat Nat Nat Nat -> String .
+  eq gbReportDisasm(Image, File, Cpu, Bank, Limit) =
+     "== DISASM file=0x" + hex8(File) + " cpu=0x" + hex4(Cpu) +
+     " bank=" + string(Bank, 10) + " limit=" + string(Limit, 10) +
+     " ==\n" + sm83ImageCodeTsv(Image,
+       sm83ImageDisasmRange(Image, File, Cpu, Bank, Limit)) + "\n" .
+
+  op gbReportCfgAnalysis : SM83Analysis -> String .
+  eq gbReportCfgAnalysis(Analysis) =
+     gbAnalysisSummary(Analysis) + "\n" +
+     sm83ImageAnalysisTsv(Analysis) .
+
+  op gbReportCfg : GBImage SM83Entries Nat -> String .
+  eq gbReportCfg(Image, Entries, Budget) =
+     "== CFG budget=" + string(Budget, 10) + " ==\n" +
+     gbEntriesTsv(Entries) +
+     gbReportCfgAnalysis(sm83ImageAnalyzeEntries(Image, Entries, Budget)) .
+
+  *** DisasmLimit = 0 disables the optional linear probe.  CFG budget = 0
+  *** is useful for a header-only report; it still emits the CFG section with
+  *** an explicit zero budget rather than hiding that it was requested.
+  op gbRomReport : GBImage SM83Entries Nat Nat Nat Nat Nat -> String .
+  eq gbRomReport(Image, Entries, Budget, DisasmFile, DisasmCpu, DisasmBank,
+                 DisasmLimit) =
+     gbReportHeader(Image) + "\n" +
+     (if DisasmLimit > 0 then
+        gbReportDisasm(Image, DisasmFile, DisasmCpu, DisasmBank, DisasmLimit)
+      else "" fi) +
+     gbReportCfg(Image, Entries, Budget) + "\n" +
+     "note: CFG is syntactic and bounded; seeds/banks are caller-supplied. "
+     + "Dynamic, illegal, invalid, and truncated edges remain diagnostics.\n" .
+
+  *** Small convenience wrappers for interactive Maude use.
+  op gbRomHeaderReport : GBImage -> String .
+  eq gbRomHeaderReport(Image) = gbReportHeader(Image) .
+
+  op gbRomCfgReport : GBImage SM83Entries Nat -> String .
+  eq gbRomCfgReport(Image, Entries, Budget) = gbReportCfg(Image, Entries, Budget) .
+
+endfm

@@ -33,7 +33,7 @@ The current regression snapshot is:
 | `tests/toolkit-tests.maude` | 626 `search` + 626 `vu-narrow` = 1,252 proof witnesses |
 | `tests/transition-proof-tests.maude` | 59 `search` + 58 `vu-narrow` = 117 proof witnesses |
 | `tests/opcode-coverage-tests.maude` | 409 `search` + 409 `vu-narrow` = 818 inventory/dispatch obligations |
-| `tests/rom-image-tests.maude` | 4 `search` + 4 `vu-narrow` = 8 compact-image/CFG checks |
+| `tests/rom-image-tests.maude` | 9 `search` + 9 `vu-narrow` = 18 compact-image/header/CFG/report checks |
 | `tests/rom-file-tests.maude` | native FILE, chunk/EOF, error, and image-CFG checks |
 | `tests/transition-counterexample-tests.maude` | 3 expected `No solution` results |
 
