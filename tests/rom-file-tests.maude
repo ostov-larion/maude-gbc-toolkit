@@ -1,0 +1,44 @@
+******************************************************************************
+*** Binary FILE external-object loader and compact image/CFG checks.
+******************************************************************************
+
+load ../maude/gbc-rom-cfg-file.maude .
+
+mod ROM-FILE-PROOF is
+  including GBC-ROM-FILE .
+  including GBC-CFG-IMAGE .
+
+  sort Check .
+  subsort Check < Configuration .
+
+  op fileCheck : Nat Nat Nat Nat Bool Bool -> Check [ctor] .
+  op errorCheck : String -> Check [ctor] .
+
+  vars O : Oid .
+  var Image : GBImage .
+  var Reason : String .
+
+  rl [check-loaded] :
+    <> < O : gbRomReader | gbFileLoaded(Image) >
+    => <> fileCheck(
+         gbImageLen(Image),
+         gbImageAt(Image, 0),
+         gbImageAt(Image, 6),
+         gbImageAt(Image, sd(gbImageLen(Image), 1)),
+         gbImageValid(Image),
+         smAnalysisSeen(sm83ImageAnalyze(Image, 0, 0, 0, 8))
+           =/= smSeenNil) .
+
+  rl [check-failed] :
+    <> < O : gbRomReader | gbFileFailed(Reason) >
+    => <> errorCheck(Reason) .
+endm
+
+erew in ROM-FILE-PROOF : gbRomRead("fixtures/rom-file-tiny.gbc") .
+erew in ROM-FILE-PROOF : gbRomRead("fixtures/rom-file-chunk.gb") .
+erew in ROM-FILE-PROOF : gbRomRead("fixtures/rom-file-missing.gbc") .
+rew in ROM-FILE-PROOF :
+  <>
+  < gbRomReaderOid : gbRomReader |
+    gbFileState(gbFileReading, "", file(9)) >
+  fileError(gbRomReaderOid, file(9), "forced read error") .

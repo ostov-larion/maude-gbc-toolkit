@@ -1,0 +1,93 @@
+******************************************************************************
+***
+***  GBC TOOLKIT -- gbc-rom-file-core.maude
+***
+***  FILE-external-object state machine for the binary ROM source.
+***
+***  This file intentionally contains no load statements.  It is included by
+***  gbc-rom-file.maude (image-only reader) and gbc-rom-cfg-file.maude
+***  Reader plus image-backed CFG dependencies.
+******************************************************************************
+
+mod GBC-ROM-FILE is
+  pr FILE .
+  pr GBC-ROM-IMAGE .
+
+  sorts GBFilePhase GBFileState .
+  subsort GBFileState < Attribute .
+  ops gbFileOpening gbFileReading gbFileClosing : -> GBFilePhase [ctor] .
+  op gbFileState : GBFilePhase String Oid -> GBFileState [ctor] .
+  op gbFileLoaded : GBImage -> GBFileState [ctor] .
+  op gbFileFailed : String -> GBFileState [ctor] .
+
+  op gbRomReader : -> Cid [ctor] .
+  op gbRomReaderOid : -> Oid [ctor] .
+
+  op gbRomFileChunk : -> Nat .
+  eq gbRomFileChunk = 65536 .
+
+  op gbRomRead : String -> Configuration .
+  eq gbRomRead(FilePath) =
+     <>
+     < gbRomReaderOid : gbRomReader |
+         gbFileState(gbFileOpening, "", file(0)) >
+     openFile(fileManager, gbRomReaderOid, FilePath, "r") .
+
+  vars O Manager F OldF : Oid .
+  vars FilePath Accum Chunk Reason : String .
+  var Phase : GBFilePhase .
+  var Image : GBImage .
+  var Rest : Configuration .
+
+  *** The FILE external object replies with openedFile(ME, MANAGER, HANDLE).
+  rl [gb-rom-opened] :
+     < O : gbRomReader | gbFileState(gbFileOpening, Accum, OldF) >
+     openedFile(O, Manager, F)
+  => < O : gbRomReader | gbFileState(gbFileReading, Accum, F) >
+     getChars(F, O, gbRomFileChunk) .
+
+  *** A full-size reply requests another chunk.  A shorter reply, including
+  *** the zero-length EOF reply for an exact multiple, closes the handle.
+  crl [gb-rom-read-more] :
+     < O : gbRomReader | gbFileState(gbFileReading, Accum, F) >
+     gotChars(O, F, Chunk)
+  => < O : gbRomReader | gbFileState(
+         gbFileReading, Accum + Chunk, F) >
+     getChars(F, O, gbRomFileChunk)
+    if length(Chunk) == gbRomFileChunk .
+
+  crl [gb-rom-read-last] :
+     < O : gbRomReader | gbFileState(gbFileReading, Accum, F) >
+     gotChars(O, F, Chunk)
+  => < O : gbRomReader | gbFileState(
+         gbFileClosing, Accum + Chunk, F) >
+     closeFile(F, O)
+    if length(Chunk) < gbRomFileChunk .
+
+  rl [gb-rom-closed] :
+     < O : gbRomReader | gbFileState(gbFileClosing, Accum, F) >
+     closedFile(O, F)
+  => < O : gbRomReader | gbFileLoaded(gbImageFromBinary(Accum)) > .
+
+  *** FILE reports open failures to fileManager and read failures to the
+  *** handle.  Both are terminal reader states and retain the OS reason.
+  rl [gb-rom-open-error] :
+     < O : gbRomReader | gbFileState(gbFileOpening, Accum, OldF) >
+     fileError(O, Manager, Reason)
+  => < O : gbRomReader | gbFileFailed(Reason) > .
+
+  rl [gb-rom-read-error] :
+     < O : gbRomReader | gbFileState(Phase, Accum, F) >
+     fileError(O, F, Reason)
+  => < O : gbRomReader | gbFileFailed(Reason) > .
+
+  op gbRomReadImage : Configuration -> GBImage .
+  eq gbRomReadImage(
+       < O : gbRomReader | gbFileLoaded(Image) > Rest) = Image .
+  eq gbRomReadImage(Rest) = gbImage("") [owise] .
+
+  op gbRomReadDone : Configuration -> Bool .
+  eq gbRomReadDone(< O : gbRomReader | gbFileLoaded(Image) > Rest) = true .
+  eq gbRomReadDone(Rest) = false [owise] .
+
+endm

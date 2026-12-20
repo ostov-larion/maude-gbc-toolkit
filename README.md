@@ -36,7 +36,13 @@ cd ..
 ulimit -s unlimited
 /home/user/maude-bin/maude -no-banner tests/rom-image-tests.maude
 
-# 5. Проверить bounded SM83/MBC1 transition layer отдельно
+# 5. Прочитать настоящий бинарный .gb/.gbc самим Maude через FILE objects
+cd tests
+MAUDE_LIB=../maude /home/user/maude-bin/maude \
+  -allow-files -no-banner rom-file-tests.maude
+
+# 6. Проверить bounded SM83/MBC1 transition layer отдельно
+cd ..
 /home/user/maude-bin/maude -no-banner maude/gbc-sm83-transition.maude
 ```
 
@@ -51,7 +57,11 @@ MBC1 snapshot semantics см. [`docs/sm83.md`](docs/sm83.md) и
 [`docs/rom-analysis-workflow.md`](docs/rom-analysis-workflow.md). Для внешних
 ROM без разворачивания полного `GBStr` используйте `gbc-rom-image.maude` и
 `gbc-cfg-image.maude`: переданный `GBImage` материализует только малое окно
-байт, нужное текущей инструкции. Для исполняемых bounded-переходов
+байт, нужное текущей инструкции. Для прямого чтения бинарного `.gb/.gbc`
+самим Maude используйте `gbc-rom-file.maude` или `gbc-rom-cfg-file.maude`,
+запускайте `erew` с `-allow-files`; reader использует native `FILE`, chunked
+`getChars`/EOF и возвращает `gbFileLoaded(GBImage)` либо `gbFileFailed`.
+Для исполняемых bounded-переходов
 CPU/MBC см. [`docs/transition-model.md`](docs/transition-model.md).
 Анализ всегда ограничен явными seeds, состояниями и диапазонами: линейный
 sample банка 2/3 не считается доказанным кодом, а глобальной эвристики
@@ -82,8 +92,11 @@ gbc-toolkit/
 │   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
-│   ├── gbc-rom-image.maude  compact hex-backed ROM image source
+│   ├── gbc-rom-image.maude  compact hex/binary ROM image source
 │   ├── gbc-cfg-image.maude  image-backed bounded CFG adapter
+│   ├── gbc-rom-file.maude   native FILE binary ROM reader
+│   ├── gbc-rom-cfg-file.maude reader plus image-backed CFG path
+│   ├── gbc-rom-file-core.maude shared FILE reader state machine
 │   ├── gbc-sm83-transition.maude
 │   │                         bounded SM83/MBC1 rewrite semantics
 │   └── gbc-dump.maude       bounded token/command dump helpers
@@ -97,6 +110,8 @@ gbc-toolkit/
     │                         409 search + 409 vu-narrow obligations
     ├── rom-image-tests.maude
     │                         4 search + 4 vu-narrow obligations
+    ├── rom-file-tests.maude  native FILE, chunk/EOF, CFG and error checks
+    ├── fixtures/             synthetic `.gb`/`.gbc` binary loader fixtures
     ├── transition-counterexample-tests.maude
     │                         3 expected no-solution checks
     ├── run-tests.sh         regression runner and warning/error checks
@@ -107,6 +122,8 @@ The foundational load order is:
 
 ```text
 gbc-core → gbc-bits / gbc-num → gbc-header → gbc-banked → gbc-sm83 → gbc-cfg
+                                              ├→ gbc-rom-image → gbc-cfg-image
+                                              ├→ gbc-rom-file / gbc-rom-cfg-file (`erew`, native FILE)
                                               ├→ gbc-sm83-transition (separate mod/rl layer)
                                               └→ optional text, graphics, music, font and patch profiles
 ```
@@ -887,6 +904,9 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
   `search` и 409 `vu-narrow` obligations: 20 inventory checks и 399
   exhaustive generic-base/CB opcode witnesses. `tests/rom-image-tests.maude`
   добавляет 4 `search` и 4 `vu-narrow` compact-image/CFG checks.
+  `tests/rom-file-tests.maude` проверяет native FILE loader для `.gb`/`.gbc`,
+  короткий EOF, 65,537-байтовый multi-chunk input, open/read errors и
+  image-backed CFG.
   Counterexample suite содержит 3 ожидаемых `No solution`. В последней полной
   проверке warnings и fatal errors — 0.
 * Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG,

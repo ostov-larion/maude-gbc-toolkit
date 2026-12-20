@@ -90,6 +90,54 @@ run_suite() {
   return 0
 }
 
+run_file_suite() {
+  local suite="rom-file-tests.maude"
+  local out status tiny chunk missing forced warn fatal
+
+  out="$(cd "$SCRIPT_DIR" && MAUDE_LIB="$SCRIPT_DIR/../maude" \
+          "$MAUDE_BIN" -allow-files -no-banner "$suite" 2>&1)"
+  status=$?
+
+  tiny=$(printf '%s\n' "$out" \
+    | grep -F -c 'result Configuration: <> fileCheck(10, 0, 62, 254, true, true)' \
+    || true)
+  chunk=$(printf '%s\n' "$out" \
+    | grep -F -c 'result Configuration: <> fileCheck(65537, 0, 0, 195, true, true)' \
+    || true)
+  missing=$(printf '%s\n' "$out" \
+    | grep -F -c 'result Configuration: <> errorCheck("No such file or directory")' \
+    || true)
+  forced=$(printf '%s\n' "$out" \
+    | grep -F -c 'result Configuration: <> errorCheck("forced read error")' \
+    || true)
+  warn=$(printf '%s\n' "$out" | grep -c 'Warning' || true)
+  fatal=$(printf '%s\n' "$out" | grep -cE 'Fatal error|stack overflow' || true)
+
+  printf '%s\n' '----------------------------------------------------------'
+  printf '  suite:                     %s\n' "$suite"
+  printf '  tiny binary checks:        %s/1\n' "$tiny"
+  printf '  chunked binary checks:     %s/1\n' "$chunk"
+  printf '  open-error checks:         %s/1\n' "$missing"
+  printf '  read-error checks:         %s/1\n' "$forced"
+  printf '  warnings:                  %s\n' "$warn"
+  printf '  fatal errors:              %s\n' "$fatal"
+  printf '%s\n' '----------------------------------------------------------'
+
+  if [ "$status" -ne 0 ] || [ "$tiny" -ne 1 ] || [ "$chunk" -ne 1 ] || \
+     [ "$missing" -ne 1 ] || [ "$forced" -ne 1 ] || \
+     [ "$warn" -ne 0 ] || [ "$fatal" -ne 0 ]; then
+    printf '%s\n' 'RESULT: FAIL (binary FILE loader)'
+    printf '%s\n' "$out" \
+      | awk 'BEGIN{RS="=========================================="}
+             /result Configuration|Warning|Fatal error|stack overflow/ {print}' \
+      | head -120
+    return 1
+  fi
+
+  printf '%s\n' 'RESULT: OK (binary FILE loader, EOF/chunk/CFG/error checks)'
+  return 0
+}
+
 run_suite toolkit-tests.maude
 LEGACY_STATUS=$?
 run_suite transition-proof-tests.maude
@@ -100,12 +148,15 @@ run_suite rom-image-tests.maude
 IMAGE_STATUS=$?
 run_suite transition-counterexample-tests.maude 1
 COUNTEREXAMPLE_STATUS=$?
+run_file_suite
+FILE_STATUS=$?
 
 if [ "$LEGACY_STATUS" -ne 0 ] || \
    [ "$TRANSITION_STATUS" -ne 0 ] || \
    [ "$COVERAGE_STATUS" -ne 0 ] || \
    [ "$IMAGE_STATUS" -ne 0 ] || \
-   [ "$COUNTEREXAMPLE_STATUS" -ne 0 ]; then
+   [ "$COUNTEREXAMPLE_STATUS" -ne 0 ] || \
+   [ "$FILE_STATUS" -ne 0 ]; then
   exit 1
 fi
 exit 0

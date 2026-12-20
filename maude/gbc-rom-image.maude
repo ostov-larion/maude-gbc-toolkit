@@ -5,14 +5,13 @@
 ***  Compact immutable ROM source for bounded decoding/CFG.
 ***
 ***  GBStr is intentionally retained for small equational helpers and proof
-***  fixtures.  GBImage stores a normalized hexadecimal String instead: byte
-***  lookup is O(1)-shaped over the compact source and never constructs a
-***  full recursive GBStr for the image.  Use gbImageFromHex for input that may
-***  contain spaces, tabs, newlines, or ':' separators.
+***  fixtures.  GBImage stores either a normalized hexadecimal String or a raw
+***  binary String; byte lookup never constructs a full recursive GBStr for the
+***  image.  Use gbImageFromHex for text/hex input and gbImageFromBinary for
+***  bytes returned by Maude's FILE external object.
 ***
-***  The representation is a source for analysis, not a binary-file loader.
-***  A caller can generate a Maude String literal from an external ROM without
-***  expanding the ROM into p(0) ∙ p(1) ∙ ... at load time.
+***  The representation is compact and source-oriented: the binary path keeps
+***  the native byte String and materializes only a small decoder window.
 ******************************************************************************
 
 load gbc-core.maude .
@@ -22,15 +21,21 @@ fmod GBC-ROM-IMAGE is
 
   sort GBImage .
 
-  *** The String is normalized by gbImageFromHex; gbImage itself is the
-  *** low-level constructor and expects an even-length contiguous hex string.
+  *** gbImage stores an even-length contiguous hex string.  gbBinaryImage
+  *** stores the byte-oriented String returned by Maude's FILE API.
   op gbImage : String -> GBImage [ctor] .
+  op gbBinaryImage : String -> GBImage [ctor] .
   op gbImageFromHex : String -> GBImage .
+  op gbImageFromBinary : String -> GBImage .
   op gbImageHex : GBImage -> String .
-  eq gbImageHex(gbImage(Hex)) = Hex .
+  *** Accessors preserve the source representation; no whole-image
+  *** hexification is needed for a binary image.
+  op gbImageRaw : GBImage -> String .
 
-  vars Hex Tail : String .
+  vars Hex Tail RawData : String .
   vars Offset Count : Nat .
+  eq gbImageHex(gbImage(Hex)) = Hex .
+  eq gbImageRaw(gbBinaryImage(RawData)) = RawData .
   var C : Char .
   var Image : GBImage .
   var Bank : Nat .
@@ -56,6 +61,10 @@ fmod GBC-ROM-IMAGE is
 
   eq gbImageFromHex(Hex) = gbImage(gbImageCompact(Hex)) .
 
+  *** Keep native binary input as a compact String.  This is deliberately
+  *** not converted to a recursive GBStr or to a whole-image hex dump.
+  eq gbImageFromBinary(RawData) = gbBinaryImage(RawData) .
+
   op gbImageHexChars : String -> Bool .
   eq gbImageHexChars(Hex) =
      if length(Hex) == 0 then true
@@ -66,9 +75,11 @@ fmod GBC-ROM-IMAGE is
   op gbImageValid : GBImage -> Bool .
   eq gbImageValid(gbImage(Hex)) =
      (length(Hex) rem 2 == 0) and gbImageHexChars(Hex) .
+  eq gbImageValid(gbBinaryImage(RawData)) = true .
 
   op gbImageLen : GBImage -> Nat .
   eq gbImageLen(gbImage(Hex)) = length(Hex) quo 2 .
+  eq gbImageLen(gbBinaryImage(RawData)) = length(RawData) .
 
   *** Out-of-range reads return zero, matching the existing GBStr byte-read
   *** convention.  Validity is a separate O(n) check; it is deliberately not
@@ -78,7 +89,10 @@ fmod GBC-ROM-IMAGE is
       hexVal(substr(Hex, Offset * 2, 1)) * 16
       + hexVal(substr(Hex, Offset * 2 + 1, 1))
     if Offset < gbImageLen(gbImage(Hex)) .
-  eq gbImageAt(gbImage(Hex), Offset) = 0 [owise] .
+  ceq gbImageAt(gbBinaryImage(RawData), Offset) =
+      ascii(substr(RawData, Offset, 1))
+    if Offset < gbImageLen(gbBinaryImage(RawData)) .
+  eq gbImageAt(Image, Offset) = 0 [owise] .
 
   op gbImageWordLE : GBImage Nat -> Nat .
   eq gbImageWordLE(Image, Offset) =

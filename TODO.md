@@ -25,6 +25,7 @@ tests/toolkit-tests.maude             626 search + 626 vu-narrow = 1,252 witness
 tests/transition-proof-tests.maude     59 search +  58 vu-narrow =   117 witnesses
 tests/opcode-coverage-tests.maude     409 search + 409 vu-narrow =   818 obligations
 tests/rom-image-tests.maude             4 search +   4 vu-narrow =     8 checks
+tests/rom-file-tests.maude                                            native FILE/chunk/EOF/error/CFG checks
 tests/transition-counterexample-tests.maude                         3 expected no-solution checks
 ```
 
@@ -45,7 +46,7 @@ about counts.
 | 1 | Full SM83 rewrite execution | **partial** | `gbc-sm83-transition.maude` has explicit CPU/phase state, a machine-readable 256-byte base/CB inventory, exhaustive generic-base/CB dispatch witnesses, selected dedicated rules, generic 8-bit `LD`/ALU/INC/DEC groups, `SCF`/`CCF`/`CPL`, selected 16-bit pair loads/increments/`ADD HL,rr`, `PUSH/POP rr` with AF masking, selected conditional `CALL`/`RET`, RST stack/vector effects, CB groups, interrupts, stack helpers, and explicit unsupported/illegal phases. | Every legal base and CB opcode has tested operand, flag, memory, PC, stack, interrupt, and timing semantics; inventory classification alone is not a substitute for dedicated endpoint proofs. |
 | 2 | Complete dynamic MBC1 | **partial** | Bounded MBC1 register algebra, effective bank mapping, mode 0/1 ROM windows, external-RAM banking, ROM/RAM read/write helpers, and one CPU MBC-write path. | Every MBC1-relevant CPU write path updates a shared runtime snapshot; ROM/RAM reads, aliasing, forbidden values, mode changes, and bank limits are covered by exhaustive bounded properties. |
 | 3 | GBC hardware state | **partial foundation** | CPU IE/IF/IME, interrupt vectors, abstract VRAM/WRAM/OAM/I/O/HRAM/external-RAM map, and stack/RAM images exist. | Add a coherent bus-visible state for PPU/LCD modes, timers, serial, joypad, DMA/HDMA, speed/key1, palette/VRAM/WRAM banking, boot/interrupt behavior, and documented timing or an explicit abstraction contract for each device. |
-| 4 | Scalable full-ROM CFG | **partial** | `gbc-rom-image.maude` stores a compact hex-backed `GBImage`; `gbc-cfg-image.maude` runs the explicit-entry CFG while materializing only the current instruction window. The image path has bounded regression checks, but still requires explicit seeds and does not execute dynamic MBC state. | Replace the hex source with a compact binary/file-backed representation where needed, then implement bounded multi-bank worklists with dynamic MBC snapshots, provenance, and reproducible resource limits. |
+| 4 | Scalable full-ROM CFG | **partial** | `gbc-rom-image.maude` stores compact hex or native-binary `GBImage` data; `gbc-rom-file.maude` reads `.gb`/`.gbc` paths through native `FILE` objects; `gbc-cfg-image.maude` runs the explicit-entry CFG while materializing only the current instruction window. The path has bounded regression checks, but still requires explicit seeds and does not execute dynamic MBC state. | Implement bounded multi-bank worklists with dynamic MBC snapshots, provenance, and reproducible resource limits; binary loading itself is implemented but does not imply scalable full-ROM analysis. |
 | 5 | Indirect-jump/value analysis | **partial foundation** | Decoder/CFG marks `JP (HL)` dynamic; transition state has registers and `smHL`, but no abstract value-set or provenance analysis. | Add an abstract domain for register/flag/stack/bank values, transfer functions, jump-table recovery, call-target sets, join/widening, and sound unknown-target reporting. |
 | 6 | Evidence-based code/data separation | **absent** | The toolkit requires explicit seeds/ranges and intentionally does not infer global code/data boundaries. | Define evidence records and a conservative classifier that combines explicit entries, CFG reachability, references, bank state, data consumers, compression/text signatures, and negative evidence without silently converting hypotheses into facts. |
 | 7 | Data/compression analyzers | **baseline / partial** | Explicit graphics/music compression profiles, bounded dumps, pointer/layout helpers, and raw/RLE/LZSS profile primitives exist. | Add game-independent candidate discovery plus profile validation, decompression bounds, malformed-stream diagnostics, cross-reference provenance, and corpus-tested game-specific analyzers. |
@@ -96,8 +97,12 @@ about counts.
 ### P2 — scalable ROM and indirect control flow
 
 - [x] Prototype a compact immutable `GBImage` source and image-backed CFG;
-      callers provide a hex `String`, and the image path avoids expanding a
-      full recursive `GBStr`. A binary/file-backed source remains open.
+      callers provide hex or native binary `String` data, and the image path
+      avoids expanding a full recursive `GBStr`.
+- [x] Add direct Maude-side binary `.gb`/`.gbc` loading through native `FILE`
+      external objects. `gbc-rom-file.maude` handles chunked `getChars`, short
+      EOF replies, close/open/read errors, and feeds a raw-String-backed
+      `GBImage`; the repository fixture checks also exercise the image CFG.
 - [ ] Build a bounded multi-bank CFG worklist over physical offsets plus MBC
       snapshots, with deduplication and explicit limits.
 - [ ] Add abstract interpretation for register pairs, `HL`-based jumps, stack
@@ -127,7 +132,9 @@ about counts.
       `docs/sm83.md`, `docs/rom-analysis-workflow.md`, and this file aligned
       with the actual test counts and module surface; the current transition
       snapshot is 59 search plus 58 vu-narrow obligations, plus the
-      409+409 opcode-coverage and 4+4 compact-image obligations.
+      409+409 opcode-coverage and 4+4 compact-image obligations. The runner
+      also covers native FILE binary loading, chunk/EOF behavior, errors, and
+      one image-backed CFG observation.
 - [ ] Update the transition-model document whenever a new opcode, hardware
       component, or proof fixture is added.
 - [ ] Record a reproducible command, bound, result, and limitation for every

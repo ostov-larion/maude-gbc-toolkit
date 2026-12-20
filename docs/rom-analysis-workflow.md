@@ -28,11 +28,32 @@ cd /home/user/maude-gbc-toolkit/maude
 
 The legacy `GBStr` API remains useful for small fixtures, but it expands a ROM
 as a recursive byte term and is not the preferred source for a full image.
-`gbc-rom-image.maude` stores a normalized hexadecimal `String` inside
-`GBImage`; `gbc-cfg-image.maude` materializes only the few bytes needed by the
-current decoder step. A probe can define `romImage : -> GBImage` with
-`gbImage("...")` or `gbImageFromHex("...")`, then use
-`gbImageLen(romImage)`, `sm83ImageDecodeOne(romImage, file, cpu, bank)`, and
+`gbc-rom-image.maude` supports two compact `GBImage` representations:
+`gbImageFromHex` stores a normalized hexadecimal `String`, while
+`gbImageFromBinary` keeps the native byte-oriented `String` returned by Maude's
+`FILE` external object. Both paths materialize only the requested small
+`GBStr` decoder window; the binary path does not convert the whole ROM to hex.
+
+For direct binary loading, use `gbc-rom-file.maude` or
+`gbc-rom-cfg-file.maude`:
+
+```sh
+cd /home/user/maude-gbc-toolkit/tests
+MAUDE_LIB=../maude \
+  /home/user/maude-bin/maude -allow-files -no-banner rom-file-tests.maude
+```
+
+The reader receives a filesystem path through `gbRomRead(String)`, opens it
+with the native `FILE` object, reads repeated `getChars` chunks until the
+short/empty EOF reply, closes the handle, and returns
+`gbFileLoaded(GBImage)`. Open and read failures become `gbFileFailed(String)`.
+Because external objects are asynchronous, the command must be `erew`; a
+plain `rew` cannot satisfy the filesystem request. The repository test uses
+both `.gb` and `.gbc` fixtures, including a 65,537-byte file to exercise the
+normal and multi-chunk paths, plus error checks.
+
+A hex or binary probe can then use `gbImageLen(romImage)`,
+`sm83ImageDecodeOne(romImage, file, cpu, bank)`, and
 `sm83ImageAnalyze(romImage, file, cpu, bank, budget)`. The image source removes
 the full-ROM `GBStr` expansion from the CFG path, but analysis is still bounded,
 requires explicit entries, and does not infer code/data or dynamic MBC states.
@@ -54,6 +75,7 @@ gbc-core
   -> gbc-sm83
   -> gbc-cfg
   -> gbc-rom-image -> gbc-cfg-image
+  -> gbc-rom-file -> gbc-rom-cfg-file (native FILE source, `erew`)
   -> gbc-sm83-transition (separate `mod`/`rl` layer when state execution is needed)
   -> optional text, graphics, font, music, or game profile
 ```
