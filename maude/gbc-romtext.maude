@@ -126,17 +126,17 @@ fmod GBC-ROMTEXT is
   *** Проверка скрипта без применения: все expect совпадают?
   op scriptFits : GBStr PatchScript -> Bool .
   eq scriptFits(ROM, pnil) = true .
-  eq scriptFits(ROM, patch(N, B, eps) ; Q) = scriptFits(ROM, Q) .
+  eq scriptFits(ROM, patch(N, B, eps) ; Q) = scriptFits(applyPatch(ROM, patch(N, B, eps)), Q) .
   eq scriptFits(ROM, patch(N, B, R) ; Q) =
-     (slice(ROM, N, gbLen(R)) == R) and scriptFits(ROM, Q) .
+     if slice(ROM, N, gbLen(R)) == R then scriptFits(applyPatch(ROM, patch(N, B, R)), Q) else false fi .
 
   *** Применить только те операции, у которых совпал expect; вернуть
   *** сколько операций применилось в скрипте.
   op scriptStats : GBStr PatchScript -> Nat .
   eq scriptStats(ROM, pnil) = 0 .
-  eq scriptStats(ROM, patch(N, B, eps) ; Q) = 1 + scriptStats(ROM, Q) .
+  eq scriptStats(ROM, patch(N, B, eps) ; Q) = 1 + scriptStats(applyPatch(ROM, patch(N, B, eps)), Q) .
   eq scriptStats(ROM, patch(N, B, R) ; Q) =
-     (if slice(ROM, N, gbLen(R)) == R then 1 else 0 fi) + scriptStats(ROM, Q) .
+     if slice(ROM, N, gbLen(R)) == R then 1 + scriptStats(applyPatch(ROM, patch(N, B, R)), Q) else scriptStats(ROM, Q) fi .
 
   *** ------------------------------------------------------------------
   *** Вставка строки в свободное место банка + обновление указателя
@@ -158,6 +158,9 @@ fmod GBC-ROMTEXT is
   op insertStringAuto : GBStr Nat Nat GBStr GBStr -> GBStr .
   *** ROM ptrOff bank encoded term
   eq insertStringAuto(ROM, N, N1, B, R) =
-     insertString(ROM, N, N1, freeStart(ROM, N1), B, R) .
+     if N1 < romBanks(ROM) and N + 2 <= gbLen(ROM) and
+        gbLen(B) + gbLen(R) <= freeSpace(ROM, N1)
+     then insertString(ROM, N, N1, freeStart(ROM, N1), B, R)
+     else ROM fi .
 
 endfm

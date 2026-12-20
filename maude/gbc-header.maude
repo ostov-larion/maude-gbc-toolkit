@@ -179,7 +179,9 @@ fmod GBC-HEADER is
   eq romSizeKb(6) = 2048 .
   eq romSizeKb(7) = 4096 .
   eq romSizeKb(8) = 8192 .
-  eq romSizeKb(9) = 16384 .
+  eq romSizeKb(82) = 1152 .
+  eq romSizeKb(83) = 1280 .
+  eq romSizeKb(84) = 1536 .
   eq romSizeKb(N) = 0 [owise] .
 
   op romSizeBytes : Nat -> Nat .

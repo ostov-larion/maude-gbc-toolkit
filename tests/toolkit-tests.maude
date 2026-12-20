@@ -555,3 +555,25 @@ reduce gsSize(bdfParse("")) == 0 .
 reduce glBold(gl(8, 2, parseHex("00 18"))) == gl(8, 2, parseHex("00 1C")) .
 reduce gsAdapt(miniSet, 1) == gsAdapt(miniSet, 1) .
 reduce gsArt(miniSet, 65) == glyphArt(gsFind(miniSet, 65)) .
+
+*** Regression tests for audit findings.
+reduce region(65023) == "ECHO" .
+reduce region(65024) == "OAM" .
+reduce region(65183) == "OAM" .
+reduce region(65184) == "UNUSABLE" .
+reduce region(65279) == "UNUSABLE" .
+reduce region(65280) == "IO" .
+reduce region(65407) == "IO" .
+reduce region(65408) == "HRAM" .
+reduce region(65536) == "INVALID" .
+reduce tHas(tent(65, "A"), 65) == true .
+reduce tHas(tent(65, "A"), 66) == false .
+reduce tFind(parseTbl("41=A" + char(13) + char(10)), 65) == "A" .
+reduce romSizeKb(82) == 1152 .
+reduce romSizeKb(83) == 1280 .
+reduce romSizeKb(84) == 1536 .
+reduce scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) == true .
+reduce scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(2))) == 2 .
+reduce scriptFits(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == false .
+reduce scriptStats(p(1), patch(0, p(2), p(1)) ; patch(0, p(3), p(1))) == 1 .
+reduce insertStringAuto(textRom, 16, 99, gb("X"), p(0)) == textRom .
