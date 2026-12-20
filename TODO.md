@@ -22,7 +22,7 @@ Validated with the local Maude 3.5.1 binary:
 
 ```text
 tests/toolkit-tests.maude             626 search + 626 vu-narrow = 1,252 witnesses
-tests/transition-proof-tests.maude     32 search +  31 vu-narrow =    63 witnesses
+tests/transition-proof-tests.maude     34 search +  33 vu-narrow =    67 witnesses
 tests/transition-counterexample-tests.maude                         3 expected no-solution checks
 ```
 

@@ -281,6 +281,52 @@ mod GBC-SM83-TRANSITION is
      smWrite8Ram(Regs, RAM, (Op quo 8) rem 8,
                   smRead8(Regs, RAM, Op rem 8)) .
 
+  *** INC/DEC r and (HL).  Mode 0 is INC and mode 1 is DEC; the
+  *** carry flag is preserved, while Z/N/H follow the SM83 8-bit rules.
+  op smIncDecSupported : Nat -> Bool .
+  eq smIncDecSupported(Op) =
+     Op >= 4 and Op <= 61 and
+     (Op rem 8 == 4 or Op rem 8 == 5) .
+
+  op smIncDecMode : Nat -> Nat .
+  eq smIncDecMode(Op) = if Op rem 8 == 4 then 0 else 1 fi .
+
+  op smIncDecValue : Nat Nat -> Nat .
+  eq smIncDecValue(0, Val) = (Val + 1) rem 256 .
+  eq smIncDecValue(1, 0) = 255 .
+  eq smIncDecValue(1, Val) = sd(Val, 1) [owise] .
+
+  op smIncDecFlags : SM83Regs Nat Nat Nat -> Nat .
+  eq smIncDecFlags(Regs, 0, Val, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 0,
+                 if Val rem 16 == 15 then 1 else 0 fi,
+                 smFlagC(smF(Regs))) .
+  eq smIncDecFlags(Regs, 1, Val, Result) =
+     smFlagsByte(if Result rem 256 == 0 then 1 else 0 fi, 1,
+                 if Val rem 16 == 0 then 1 else 0 fi,
+                 smFlagC(smF(Regs))) .
+
+  op smIncDecRegs : SM83Regs GBStr Nat -> SM83Regs .
+  eq smIncDecRegs(Regs, RAM, Op) =
+     smIncDecRegsGo(Regs, RAM, smIncDecMode(Op), (Op quo 8) rem 8) .
+
+  op smIncDecRegsGo : SM83Regs GBStr Nat Nat -> SM83Regs .
+  eq smIncDecRegsGo(Regs, RAM, Mode, Index) =
+     smIncDecRegsResult(Regs, Mode, Index, smRead8(Regs, RAM, Index)) .
+
+  op smIncDecRegsResult : SM83Regs Nat Nat Nat -> SM83Regs .
+  eq smIncDecRegsResult(Regs, Mode, Index, Val) =
+     smSetF(smWrite8Reg(Regs, Index, smIncDecValue(Mode, Val)),
+            smIncDecFlags(Regs, Mode, Val, smIncDecValue(Mode, Val))) .
+
+  op smIncDecRam : SM83Regs GBStr Nat -> GBStr .
+  eq smIncDecRam(Regs, RAM, Op) =
+     if (Op quo 8) rem 8 == 6
+     then replace(RAM, smHL(Regs), 1,
+          p(smIncDecValue(smIncDecMode(Op),
+             smRead8(Regs, RAM, 6))))
+     else RAM fi .
+
   op smAnd8 : Nat Nat -> Nat .
   eq smAnd8(A, B) =
      if A == 0 and B == 0 then 0
@@ -358,18 +404,21 @@ mod GBC-SM83-TRANSITION is
 
   op smBaseRegs : SM83Regs GBStr Nat -> SM83Regs .
   eq smBaseRegs(Regs, RAM, Op) =
-     if Op < 128 then smLd8Regs(Regs, RAM, Op)
-     else smAluRegs(Regs, RAM, Op) fi .
+     if smIncDecSupported(Op) then smIncDecRegs(Regs, RAM, Op)
+     else if Op < 128 then smLd8Regs(Regs, RAM, Op)
+     else smAluRegs(Regs, RAM, Op) fi fi .
 
   op smBaseRam : SM83Regs GBStr Nat -> GBStr .
   eq smBaseRam(Regs, RAM, Op) =
-     if Op < 128 then smLd8Ram(Regs, RAM, Op) else RAM fi .
+     if smIncDecSupported(Op) then smIncDecRam(Regs, RAM, Op)
+     else if Op < 128 then smLd8Ram(Regs, RAM, Op) else RAM fi fi .
 
   op smBaseSupported : Nat -> Bool .
   eq smBaseSupported(Op) =
-     if Op >= 64 and Op <= 127
+     if smIncDecSupported(Op) then true
+     else if Op >= 64 and Op <= 127
      then if Op == 118 then false else true fi
-     else if Op >= 128 and Op <= 191 then true else false fi fi .
+     else if Op >= 128 and Op <= 191 then true else false fi fi fi .
 
   *** These opcodes already have dedicated rules below; all other legal
   *** opcodes are kept distinct from the generic base/CB semantics.

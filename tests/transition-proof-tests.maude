@@ -46,6 +46,12 @@ fmod TRANSITION-FIXTURES is
   op smAluRom : -> GBStr .
   eq smAluRom = parseHex("80") .
 
+  op smIncRom : -> GBStr .
+  eq smIncRom = parseHex("04") .
+
+  op smDecRom : -> GBStr .
+  eq smDecRom = parseHex("3d") .
+
   op smUnsupportedRom : -> GBStr .
   eq smUnsupportedRom = parseHex("01 34 12") .
 
@@ -93,6 +99,8 @@ mod TRANSITION-PROOF is
   op reachedCbBit : -> ProofState [ctor] .
   op reachedBaseLd : -> ProofState [ctor] .
   op reachedAlu : -> ProofState [ctor] .
+  op reachedInc : -> ProofState [ctor] .
+  op reachedDec : -> ProofState [ctor] .
   op reachedReti : -> ProofState [ctor] .
   op classifiedUnsupported : -> ProofState [ctor] .
   op classifiedIllegal : -> ProofState [ctor] .
@@ -107,6 +115,8 @@ mod TRANSITION-PROOF is
   op proofCbBit : -> ProofState [ctor] .
   op proofBaseLd : -> ProofState [ctor] .
   op proofAlu : -> ProofState [ctor] .
+  op proofInc : -> ProofState [ctor] .
+  op proofDec : -> ProofState [ctor] .
   op proofReti : -> ProofState [ctor] .
   op goodMbc : -> ProofState [ctor] .
   op goodCpu : -> ProofState [ctor] .
@@ -180,6 +190,16 @@ mod TRANSITION-PROOF is
        smCpu(1, 16, smRegs(3, 0, 2, 0, 0, 0, 0, 0),
              IME, Halted, Stopped, IE, IF), smFetch, RAM)
      => reachedAlu [narrowing] .
+  rl [inc-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 48, 16, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedInc [narrowing] .
+  rl [dec-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(255, 112, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedDec [narrowing] .
   rl [reti-observer] :
      smMachine(ROM, MBC,
        smCpu(4660, 16, smRegs(A, F, B, C, D, E, H, L), 1, 0, Stopped, IE, IF),
@@ -203,6 +223,8 @@ mod TRANSITION-PROOF is
   rl [observer-cb-bit] : reachedCbBit => proofCbBit [narrowing] .
   rl [observer-base-ld] : reachedBaseLd => proofBaseLd [narrowing] .
   rl [observer-alu] : reachedAlu => proofAlu [narrowing] .
+  rl [observer-inc] : reachedInc => proofInc [narrowing] .
+  rl [observer-dec] : reachedDec => proofDec [narrowing] .
   rl [observer-reti] : reachedReti => proofReti [narrowing] .
   rl [finish-jp] : proofJp => proved [narrowing] .
   rl [finish-ld-a] : proofLdA => proved [narrowing] .
@@ -215,6 +237,8 @@ mod TRANSITION-PROOF is
   rl [finish-cb-bit] : proofCbBit => proved [narrowing] .
   rl [finish-base-ld] : proofBaseLd => proved [narrowing] .
   rl [finish-alu] : proofAlu => proved [narrowing] .
+  rl [finish-inc] : proofInc => proved [narrowing] .
+  rl [finish-dec] : proofDec => proved [narrowing] .
   rl [finish-reti] : proofReti => proved [narrowing] .
 endm
 
@@ -365,6 +389,20 @@ search [1,8] in TRANSITION-PROOF :
   =>* proved .
 vu-narrow [1,8] in TRANSITION-PROOF :
   smStartRegs(smAluRom, 0, 16, smRegs(1, 0, 2, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncRom, 0, 16, smRegs(0, 16, 15, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncRom, 0, 16, smRegs(0, 16, 15, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smDecRom, 0, 16, smRegs(0, 16, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smDecRom, 0, 16, smRegs(0, 16, 0, 0, 0, 0, 0, 0))
   =>* proved .
 
 search [1,6] in TRANSITION-PROOF : smRetiStart =>* proved .

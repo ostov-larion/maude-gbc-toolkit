@@ -156,7 +156,7 @@ obligations. Each former ground assertion is a pair of proof queries:
 concrete BFS `search` and direct term-to-term `vu-narrow`. Additional symbolic
 projection/branch obligations cover variable-bearing invariants. The runner
 currently executes 626 queries in each mode. The transition proof suite adds
-32 `search` and 31 `vu-narrow` bounded system-level obligations, and the
+34 `search` and 33 `vu-narrow` bounded system-level obligations, and the
 counterexample suite adds three expected no-solution checks. `tests/run-tests.sh`
 rejects:
 
