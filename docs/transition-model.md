@@ -31,7 +31,7 @@ The current regression snapshot is:
 | Suite | Result |
 |---|---:|
 | `tests/toolkit-tests.maude` | 626 `search` + 626 `vu-narrow` = 1,252 proof witnesses |
-| `tests/transition-proof-tests.maude` | 46 `search` + 45 `vu-narrow` = 91 proof witnesses |
+| `tests/transition-proof-tests.maude` | 50 `search` + 49 `vu-narrow` = 99 proof witnesses |
 | `tests/transition-counterexample-tests.maude` | 3 expected `No solution` results |
 
 The transition suite covers ground paths and symbolic projections for MBC1
@@ -112,17 +112,20 @@ The CB rule covers all second-byte group shapes through common helpers:
 The current proof fixtures exercise a CB rotate, CB `BIT`, base and immediate
 `LD`, register and immediate ALU operations, `INC`, `DEC`, accumulator rotates,
 `LD HL,d16`, `INC BC`, `ADD HL,rr`, `PUSH BC`, `POP BC`, `PUSH AF`, `POP AF`,
-`RST 08`, and `RETI`. The PC model advances by one byte for a base, stack, or
-RST operation, by two bytes for an immediate or CB operation, and by three bytes
-for a 16-bit immediate load; this is not a timing model.
+conditional `CALL NZ,a16`, conditional `RET NZ`, skipped conditional `CALL Z`
+and `RET Z`, `RST 08`, and `RETI`. The PC model advances by one byte for a
+base, stack, conditional return, or RST operation, by two bytes for an immediate
+or CB operation, and by three bytes for a 16-bit immediate load or conditional
+call; this is not a timing model.
 
 ### Dedicated and classified opcodes
 
 Selected dedicated rules remain separate from the generic groups, including
 `NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, conditional/unconditional `JP`, `CALL`,
-`RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, and `LD (a16),A`. Selected pair
-phases implement `LD BC/DE/HL/SP,d16`, `INC/DEC rr`, `ADD HL,rr`, and
-`PUSH/POP rr`; `POP AF` masks the lower flag nibble. The RST phase pushes the
+`RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, and `LD (a16),A`. Selected
+conditional `CALL NZ/Z,a16` and `RET NZ/Z` phases cover taken and skipped
+branches; selected pair phases implement `LD BC/DE/HL/SP,d16`, `INC/DEC rr`,
+`ADD HL,rr`, and `PUSH/POP rr`; `POP AF` masks the lower flag nibble. The RST phase pushes the
 return PC to bounded RAM and jumps to the fixed vector. These are selected
 fixtures, not a claim that all stack or pair instructions are complete.
 

@@ -85,7 +85,7 @@ gbc-toolkit/
 └── tests/
     ├── toolkit-tests.maude  626 search + 626 vu-narrow obligations
     ├── transition-proof-tests.maude
-    │                         46 search + 45 vu-narrow obligations
+    │                         50 search + 49 vu-narrow obligations
     ├── transition-counterexample-tests.maude
     │                         3 expected no-solution checks
     ├── run-tests.sh         regression runner and warning/error checks
@@ -598,7 +598,8 @@ IME, HALT/STOP, IE/IF, фазу fetch/execute и bounded RAM/stack image.
 * accumulator `RLCA`/`RRCA`/`RLA`/`RRA`, plus CB rotate/shift, `BIT`, `RES`,
   `SET`, включая `(HL)` helpers;
 * selected dedicated rules: `NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, `JP`,
-  `CALL`, `RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, `LD (a16),A`;
+  conditional `CALL`/`RET`, unconditional `CALL`/`RET`, `RETI`, `JP (HL)`,
+  `EI`, `DI`, `HALT`, `LD (a16),A`;
 * explicit `unsupported` and `illegal` phase states instead of silently
   treating every opcode as executable code;
 * equation-based opcode dispatch and address-region dispatch, rather than
@@ -873,8 +874,8 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 
 * `tests/toolkit-tests.maude` содержит 626 `search` и 626 `vu-narrow`
   obligations — всего 1252 proof witnesses. `tests/transition-proof-tests.maude`
-  содержит 46 `search` и 45 `vu-narrow` bounded transition obligations —
-  всего 91 witnesses. Counterexample suite содержит 3 ожидаемых `No solution`.
+  содержит 50 `search` и 49 `vu-narrow` bounded transition obligations —
+  всего 99 witnesses. Counterexample suite содержит 3 ожидаемых `No solution`.
   В последней полной проверке warnings и fatal errors — 0.
 * Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG и
   transition modules загружаются в проверенном workflow; transition layer

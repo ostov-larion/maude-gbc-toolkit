@@ -664,10 +664,12 @@ mod GBC-SM83-TRANSITION is
   op smSpecialOpcode : Nat -> Bool .
   eq smSpecialOpcode(Op) =
      (Op == 0 or Op == 7 or Op == 15 or Op == 16 or Op == 23
-      or Op == 31 or Op == 32 or Op == 40 or Op == 62
-      or Op == 118 or Op == 194 or Op == 195 or Op == 201
-      or Op == 202 or Op == 205 or Op == 217 or Op == 233
-      or Op == 234 or Op == 243 or Op == 251 or Op == 254) .
+      or Op == 31 or Op == 62 or Op == 118
+      or Op == 32 or Op == 40 or Op == 192 or Op == 194
+      or Op == 195 or Op == 196 or Op == 200 or Op == 201
+      or Op == 202 or Op == 204 or Op == 205 or Op == 217
+      or Op == 233 or Op == 234 or Op == 243 or Op == 251
+      or Op == 254) .
 
   op smIsIllegal : Nat -> Bool .
   eq smIsIllegal(Op) = smSpecFlow(smSpecFor(Op)) == smIllegal .
@@ -786,8 +788,12 @@ mod GBC-SM83-TRANSITION is
   op smFetchPhase : Nat SM83Regs -> SM83Phase .
   eq smFetchPhase(32, Regs) = smExecCond(32, smFlagZ(smF(Regs))) .
   eq smFetchPhase(40, Regs) = smExecCond(40, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(192, Regs) = smExecCond(192, smFlagZ(smF(Regs))) .
   eq smFetchPhase(194, Regs) = smExecCond(194, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(196, Regs) = smExecCond(196, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(200, Regs) = smExecCond(200, smFlagZ(smF(Regs))) .
   eq smFetchPhase(202, Regs) = smExecCond(202, smFlagZ(smF(Regs))) .
+  eq smFetchPhase(204, Regs) = smExecCond(204, smFlagZ(smF(Regs))) .
   eq smFetchPhase(N, Regs) = smExecOp(N) [owise] .
 
   *** ROM, MBC1 state, CPU, phase, external RAM/stack image
@@ -1306,6 +1312,48 @@ mod GBC-SM83-TRANSITION is
        smFetch, RAM)
   [narrowing] .
 
+  *** Conditional CALL NZ/Z: taken paths push PC+3; skipped paths only
+  *** advance past the three-byte instruction.
+  rl [sm-call-nz-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(196, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+             + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+             sd(SP, 2), Regs, IME, Halted, Stopped, IE, IF), smFetch,
+       smStackPush(RAM, SP, smPcNext(PC, 3)))
+  [narrowing] .
+
+  rl [sm-call-nz-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(196, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 3), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-call-z-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(204, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
+             + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
+             sd(SP, 2), Regs, IME, Halted, Stopped, IE, IF), smFetch,
+       smStackPush(RAM, SP, smPcNext(PC, 3)))
+  [narrowing] .
+
+  rl [sm-call-z-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(204, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 3), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
   *** JP a16 and conditional JP NZ/Z.
   rl [sm-jp-a16] :
      smMachine(ROM, MBC,
@@ -1359,6 +1407,44 @@ mod GBC-SM83-TRANSITION is
              + 256 * mbc1ReadRom(ROM, MBC, smPcNext(PC, 2)),
              sd(SP, 2), Regs, IME, Halted, Stopped, IE, IF), smFetch,
        smStackPush(RAM, SP, smPcNext(PC, 3)))
+  [narrowing] .
+
+  *** Conditional RET NZ/Z: taken paths pop the return address; skipped
+  *** paths advance by one byte without changing SP.
+  rl [sm-ret-nz-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(192, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smStackPop(RAM, SP), (SP + 2) rem 65536, Regs,
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-ret-nz-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(192, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-ret-z-taken] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(200, 1), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smStackPop(RAM, SP), (SP + 2) rem 65536, Regs,
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-ret-z-skip] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecCond(200, 0), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, Regs, IME, Halted, Stopped, IE, IF),
+       smFetch, RAM)
   [narrowing] .
 
   *** RET.
