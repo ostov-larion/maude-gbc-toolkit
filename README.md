@@ -8,43 +8,60 @@
 переходов абстрактного SM83/MBC1-состояния; это не цикл-точный эмулятор.
 
 Проверено на Maude **3.5.1**. Зависимости — только стандартная библиотека
-Maude (`STRING`, `CONVERSION`, `LIST`, `BOOL`, `NAT`).
+Maude (`STRING`, `CONVERSION`, `LIST`, `BOOL`, `NAT`). Batch report и все
+аналитические правила находятся в Maude.
 
 ---
 
 ## Быстрый старт
 
 ```bash
-# 1. Прогнать тесты (нужен бинарник Maude 3.x)
+# 1. Быстрая triage: отредактируйте настройки в
+#    maude/gbc-rom-report-file.maude, затем запустите один Maude процесс
+cd maude
+maude -allow-files -no-banner gbc-rom-report-file.maude
+cd ..
+
+# 2. Прогнать тесты (нужен бинарник Maude 3.x)
 tests/run-tests.sh /path/to/maude
 #    либо: MAUDE=/path/to/maude tests/run-tests.sh
 
-# 2. Загрузить patch/text тулкит в интерактивной сессии Maude
+# 3. Загрузить patch/text тулкит в интерактивной сессии Maude
 cd maude
 MAUDE_LIB=. maude
 Maude> load gbc-patch.maude .
 Maude> reduce headerInfo(parseHex("00 11 22")) .
 
-# 3. Для decoder/CFG начните отдельный чистый процесс
+# 4. Для decoder/CFG начните отдельный чистый процесс
 cd maude
 MAUDE_LIB=. maude
 Maude> load gbc-cfg.maude .
 Maude> reduce sm83DisasmRange(parseHex("00 c3 50 01"), 0, 256, 1, 4) .
 
-# 4. Проверить compact GBImage source в Maude
+# 5. Проверить compact GBImage source в Maude
 cd ..
 ulimit -s unlimited
 /home/user/maude-bin/maude -no-banner tests/rom-image-tests.maude
 
-# 5. Прочитать настоящий бинарный .gb/.gbc самим Maude через FILE objects
+# 6. Прочитать настоящий бинарный .gb/.gbc самим Maude через FILE objects
 cd tests
 MAUDE_LIB=../maude /home/user/maude-bin/maude \
   -allow-files -no-banner rom-file-tests.maude
 
-# 6. Проверить bounded SM83/MBC1 transition layer отдельно
+# 7. Проверить bounded SM83/MBC1 transition layer отдельно
 cd ..
 /home/user/maude-bin/maude -no-banner maude/gbc-sm83-transition.maude
 ```
+
+В `gbc-rom-report-file.maude` редактируются только `reportRomPath`,
+`reportEntries`, `reportBudget` и поля `reportDisasm*`. Default seeds — reset
+plus five interrupt-vector candidates; явный `smEntry(...)` список заменяет
+их. `reportDisasmLimit = 0` отключает linear probe, `reportBudget = 0`
+отключает exploration CFG. Итоговый `runResult(String)` содержит header,
+disassembly и CFG; `runError(String)` сообщает об ошибке FILE. Image
+disassembly rows имеют статус `complete`/`truncated`, поэтому absent operand
+byte не принимается за реальный ноль. CFG и linear probe ограничены явными
+budget/limit; global checksum по-прежнему требует полного прохода по image.
 
 > **Важно про стек.** Maude по умолчанию имеет маленький лимит стека; на ROM
 > в десятки КБ возможен `Fatal error: stack overflow`. Перед запуском:
@@ -67,6 +84,11 @@ CPU/MBC см. [`docs/transition-model.md`](docs/transition-model.md).
 sample банка 2/3 не считается доказанным кодом, а глобальной эвристики
 code/data в toolkit нет. Актуальный список незавершённых возможностей —
 [`TODO.md`](TODO.md).
+
+Для интерактивного использования `gbc-rom-report.maude` предоставляет
+`gbRomHeaderReport(GBImage)`, `gbRomCfgReport(GBImage, Entries, Budget)` и
+полный `gbRomReport(...)`; image header/checksum доступны через
+`gbc-image-header.maude` без построения полного `GBStr`.
 
 ---
 
@@ -93,7 +115,10 @@ gbc-toolkit/
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
 │   ├── gbc-rom-image.maude  compact hex/binary ROM image source
-│   ├── gbc-cfg-image.maude  image-backed bounded CFG adapter
+│   ├── gbc-image-header.maude image-backed header/checksum probes
+│   ├── gbc-cfg-image.maude  image-backed disassembly and bounded CFG
+│   ├── gbc-rom-report.maude composable bounded triage report
+│   ├── gbc-rom-report-file.maude standalone Maude batch entry point
 │   ├── gbc-rom-file.maude   native FILE binary ROM reader
 │   ├── gbc-rom-cfg-file.maude reader plus image-backed CFG path
 │   ├── gbc-rom-file-core.maude shared FILE reader state machine
@@ -109,7 +134,7 @@ gbc-toolkit/
     ├── opcode-coverage-tests.maude
     │                         409 search + 409 vu-narrow obligations
     ├── rom-image-tests.maude
-    │                         4 search + 4 vu-narrow obligations
+    │                         9 search + 9 vu-narrow obligations
     ├── rom-file-tests.maude  native FILE, chunk/EOF, CFG and error checks
     ├── fixtures/             synthetic `.gb`/`.gbc` binary loader fixtures
     ├── transition-counterexample-tests.maude
@@ -122,7 +147,9 @@ The foundational load order is:
 
 ```text
 gbc-core → gbc-bits / gbc-num → gbc-header → gbc-banked → gbc-sm83 → gbc-cfg
-                                              ├→ gbc-rom-image → gbc-cfg-image
+                                              ├→ gbc-rom-image → gbc-cfg-image ┐
+                                              │                                ├→ gbc-rom-report
+                                              └→ gbc-image-header ─────────────┘
                                               ├→ gbc-rom-file / gbc-rom-cfg-file (`erew`, native FILE)
                                               ├→ gbc-sm83-transition (separate mod/rl layer)
                                               └→ optional text, graphics, music, font and patch profiles
@@ -208,6 +235,16 @@ globalChecksumOk(ROM)     --- Bool
 fixHeaderChecksum(ROM)    --- записать правильный 0x14D
 fixGlobalChecksum(ROM)    --- записать правильные 0x14E-0x14F
 fixChecksums(ROM)         --- обе суммы
+```
+
+Для compact binary input те же probes доступны без полного разворачивания
+ROM в `GBStr` (`gbc-image-header.maude`):
+
+```maude
+gbImageTitle(Image)          --- title с удалением только хвостовых нулей
+gbImageHeaderChecksumCalc(Image)
+gbImageGlobalChecksumCalc(Image)  --- chunked sum, без full-image GBStr
+gbImageHeaderInfo(Image)     --- та же сводка, что headerInfo
 ```
 
 Правка заголовка (со всеми вытекающими правками полей):
@@ -903,7 +940,7 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
   всего 117 witnesses. `tests/opcode-coverage-tests.maude` содержит 409
   `search` и 409 `vu-narrow` obligations: 20 inventory checks и 399
   exhaustive generic-base/CB opcode witnesses. `tests/rom-image-tests.maude`
-  добавляет 4 `search` и 4 `vu-narrow` compact-image/CFG checks.
+  добавляет 9 `search` и 9 `vu-narrow` compact-image/header/CFG/report checks.
   `tests/rom-file-tests.maude` проверяет native FILE loader для `.gb`/`.gbc`,
   короткий EOF, 65,537-байтовый multi-chunk input, open/read errors и
   image-backed CFG.

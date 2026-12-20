@@ -2,10 +2,10 @@
 *** Compact hex-backed ROM image and image-CFG regression tests.
 ******************************************************************************
 
-load ../maude/gbc-cfg-image.maude .
+load ../maude/gbc-rom-report.maude .
 
 mod ROM-IMAGE-PROOF is
-  including GBC-CFG-IMAGE .
+  including GBC-ROM-REPORT .
   sort ProofState .
   subsort SM83Analysis < ProofState .
   op goal : Bool -> ProofState [ctor] .
@@ -51,6 +51,70 @@ mod ROM-IMAGE-PROOF is
   op imageLoopAnalysis : -> SM83Analysis .
   eq imageLoopAnalysis = sm83ImageAnalyze(imageLoopRom, 0, 0, 0, 3) .
 
+  *** Flat/image parity fixture with a real header and both checksums.
+  op reportRom : -> GBStr .
+  eq reportRom = fixChecksums(
+    replace(zeros(512), 308, 15, gb("TESTGAME") ∙ zeros(7))) .
+  op reportImage : -> GBImage .
+  eq reportImage = gbImageFromHex(dump(reportRom)) .
+
+  op headerImageChecks : -> Bool .
+  eq headerImageChecks =
+    gbTitle(reportRom) == "TESTGAME"
+    and gbImageTitle(reportImage) == "TESTGAME"
+    and gbImageHeaderChecksumCalc(reportImage) == hdrChecksumCalc(reportRom)
+    and gbImageHeaderChecksumOk(reportImage) == hdrChecksumOk(reportRom)
+    and gbImageGlobalChecksumCalc(reportImage) == globalChecksumCalc(reportRom)
+    and gbImageGlobalChecksumOk(reportImage) == globalChecksumOk(reportRom)
+    and gbImageHeaderInfo(reportImage) == headerInfo(reportRom) .
+
+  *** A leading zero is title data; only trailing zeroes are padding.
+  op leadingZeroRom : -> GBStr .
+  eq leadingZeroRom = replace(zeros(323), 308, 15,
+    p(0) ∙ gb("A") ∙ zeros(13)) .
+  op leadingZeroImage : -> GBImage .
+  eq leadingZeroImage = gbImageFromHex(dump(leadingZeroRom)) .
+  op leadingZeroTitleChecks : -> Bool .
+  eq leadingZeroTitleChecks =
+    gbTitle(leadingZeroRom) == str(p(0) ∙ gb("A"))
+    and gbImageTitle(leadingZeroImage) == str(p(0) ∙ gb("A")) .
+
+  op disasmRom : -> GBStr .
+  eq disasmRom = parseHex("3e 42 18 fe cb 11") .
+  op disasmImage : -> GBImage .
+  eq disasmImage = gbImageFromHex(dump(disasmRom)) .
+  op imageDisasmParityChecks : -> Bool .
+  eq imageDisasmParityChecks =
+    sm83CodeTsv(sm83ImageDisasmRange(disasmImage, 0, 256, 2, 6)) ==
+    sm83CodeTsv(sm83DisasmRange(disasmRom, 0, 256, 2, 6)) .
+
+  *** A one-byte LD A,d8 prefix is reported as truncated, not padded with
+  *** a fabricated immediate byte and followed as complete code.
+  op truncatedImage : -> GBImage .
+  eq truncatedImage = gbImageFromHex("3e") .
+  op truncatedAnalysis : -> SM83Analysis .
+  eq truncatedAnalysis = sm83ImageAnalyze(truncatedImage, 0, 0, 0, 4) .
+  op truncatedImageChecks : -> Bool .
+  eq truncatedImageChecks =
+    sm83ImageInstrComplete(truncatedImage,
+      sm83ImageDecodeOne(truncatedImage, 0, 0, 0)) == false
+    and smAnalysisSeen(truncatedAnalysis) == smSeen(0, 0, 0, smSeenNil)
+    and smAnalysisEdges(truncatedAnalysis) == smUnknownEdge(0, "truncated")
+    and gbCodeCount(smAnalysisCode(truncatedAnalysis)) == 1
+    and sm83ImageCodeTsv(truncatedImage,
+         sm83ImageDisasmRange(truncatedImage, 0, 0, 0, 1)) ==
+       "0x00000000\t0x0000\t0\t3e\tLD A,d8 {0x00}\ttruncated\n" .
+
+  op loopEntries : -> SM83Entries .
+  eq loopEntries = smEntry(0, 0, 0) smEntryCat smEntryNil .
+  op reportCompositionChecks : -> Bool .
+  eq reportCompositionChecks =
+    gbRomCfgReport(imageLoopRom, loopEntries, 3) ==
+      "== CFG budget=3 ==\n" +
+      "seed file=0x00000000 cpu=0x0000 bank=0\n" +
+      "instructions=1 edges=1 states=1\n" +
+      sm83ImageAnalysisTsv(imageLoopAnalysis) .
+
 endm
 
 search [1,1] in ROM-IMAGE-PROOF : goal(imageChecks) =>* proved .
@@ -65,3 +129,14 @@ search [1,1] in ROM-IMAGE-PROOF : goal(
 vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(
   smAnalysisSeen(imageLoopAnalysis) ==
     smSeen(0, 0, 0, smSeenNil)) =>* proved .
+
+search [1,1] in ROM-IMAGE-PROOF : goal(headerImageChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(headerImageChecks) =>* proved .
+search [1,1] in ROM-IMAGE-PROOF : goal(leadingZeroTitleChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(leadingZeroTitleChecks) =>* proved .
+search [1,1] in ROM-IMAGE-PROOF : goal(imageDisasmParityChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(imageDisasmParityChecks) =>* proved .
+search [1,1] in ROM-IMAGE-PROOF : goal(truncatedImageChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(truncatedImageChecks) =>* proved .
+search [1,1] in ROM-IMAGE-PROOF : goal(reportCompositionChecks) =>* proved .
+vu-narrow [1,1] in ROM-IMAGE-PROOF : goal(reportCompositionChecks) =>* proved .

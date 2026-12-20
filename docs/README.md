@@ -33,9 +33,20 @@ A ROM offset is always a physical file offset. A CPU address in
 never silently infers a game engine, code/data boundaries, or an MBC state from
 arbitrary bytes.
 
+## Maude-only batch report
+
+Edit the settings in `maude/gbc-rom-report-file.maude` (`reportRomPath`,
+`reportEntries`, `reportBudget`, and `reportDisasm*`), then run one Maude
+process. There is no driver-language or shell logic in the report path:
+
+```sh
+cd maude
+maude -allow-files -no-banner gbc-rom-report-file.maude
+```
+
 ## Reproducible validation
 
-From the repository root:
+From the repository root, run the full regression suite:
 
 ```sh
 tests/run-tests.sh /home/user/maude-bin/maude

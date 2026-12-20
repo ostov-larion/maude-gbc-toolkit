@@ -1,0 +1,130 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-image-header.maude
+***
+***  Header and checksum probes for compact GBImage ROM sources.
+***
+***  The flat GBStr header API remains the reference implementation.  This
+***  module reads the same fields through gbImageAt/gbImageBytes and computes
+***  the global checksum in bounded chunks, so a full binary ROM does not need
+***  to be expanded into a recursive GBStr just to print a triage report.
+***
+******************************************************************************
+
+load gbc-header.maude .
+load gbc-rom-image.maude .
+
+fmod GBC-ROM-IMAGE-HEADER is
+  protecting GBC-HEADER .
+  protecting GBC-ROM-IMAGE .
+
+  var Image : GBImage .
+  vars Offset Acc Count HdrCalc GlobCalc : Nat .
+
+  *** The title field is only 15 bytes.  Reuse the flat trim operation on
+  *** that small window; trimZeros removes trailing zeroes, not leading ones.
+  op gbImageTitle : GBImage -> String .
+  eq gbImageTitle(Image) = str(trimZeros(gbImageBytes(Image, 308, 15))) .
+
+  op gbImageCgbFlag : GBImage -> Nat .
+  eq gbImageCgbFlag(Image) = gbImageAt(Image, 323) .
+
+  op gbImageCartType : GBImage -> Nat .
+  eq gbImageCartType(Image) = gbImageAt(Image, 327) .
+
+  op gbImageRomSizeCode : GBImage -> Nat .
+  eq gbImageRomSizeCode(Image) = gbImageAt(Image, 328) .
+
+  op gbImageRamSizeCode : GBImage -> Nat .
+  eq gbImageRamSizeCode(Image) = gbImageAt(Image, 329) .
+
+  op gbImageVersion : GBImage -> Nat .
+  eq gbImageVersion(Image) = gbImageAt(Image, 332) .
+
+  op gbImageHeaderChecksum : GBImage -> Nat .
+  eq gbImageHeaderChecksum(Image) = gbImageAt(Image, 333) .
+
+  op gbImageGlobalChecksumStored : GBImage -> Nat .
+  eq gbImageGlobalChecksumStored(Image) =
+     256 * gbImageAt(Image, 334) + gbImageAt(Image, 335) .
+
+  op gbImageHeaderChecksumCalc : GBImage -> Nat .
+  eq gbImageHeaderChecksumCalc(Image) =
+     (256 - ((sumBytes(gbImageBytes(Image, 308, 25)) + 25) rem 256)) rem 256 .
+
+  op gbImageHeaderChecksumOk : GBImage -> Bool .
+  eq gbImageHeaderChecksumOk(Image) =
+     gbImageHeaderChecksumCalc(Image) == gbImageHeaderChecksum(Image) .
+
+  *** Sum at most 4096 bytes per recursive step.  The accumulator remains a
+  *** Nat until the final modulo; the two stored checksum bytes are excluded
+  *** only after the complete sum has been computed.  Adding 2*65536 makes
+  *** both subtractions total even for a truncated/empty image.
+  op gbImageGlobalChecksumChunk : GBImage Nat Nat -> Nat .
+  eq gbImageGlobalChecksumChunk(Image, Offset, Count) =
+     sumBytes(gbImageBytes(Image, Offset, Count)) .
+
+  op gbImageChunkCount : GBImage Nat -> Nat .
+  ceq gbImageChunkCount(Image, Offset) = sd(gbImageLen(Image), Offset)
+     if Offset < gbImageLen(Image) /\
+        sd(gbImageLen(Image), Offset) < 4096 .
+  ceq gbImageChunkCount(Image, Offset) = 4096
+     if Offset < gbImageLen(Image) /\
+        sd(gbImageLen(Image), Offset) >= 4096 .
+  eq gbImageChunkCount(Image, Offset) = 0 [owise] .
+
+  op gbImageGlobalChecksumGo : GBImage Nat Nat -> Nat .
+  ceq gbImageGlobalChecksumGo(Image, Offset, Acc) = Acc
+     if Offset >= gbImageLen(Image) .
+  ceq gbImageGlobalChecksumGo(Image, Offset, Acc) =
+     gbImageGlobalChecksumGo(Image, Offset + 4096,
+       Acc + gbImageGlobalChecksumChunk(Image, Offset,
+         gbImageChunkCount(Image, Offset)))
+     if Offset < gbImageLen(Image) .
+
+  op gbImageGlobalChecksumCalc : GBImage -> Nat .
+  eq gbImageGlobalChecksumCalc(Image) =
+     sd(sd(gbImageGlobalChecksumGo(Image, 0, 0) + 131072,
+           gbImageAt(Image, 334)), gbImageAt(Image, 335)) rem 65536 .
+
+  op gbImageGlobalChecksumOk : GBImage -> Bool .
+  eq gbImageGlobalChecksumOk(Image) =
+     gbImageGlobalChecksumCalc(Image) == gbImageGlobalChecksumStored(Image) .
+
+  op gbImagePlatform : GBImage -> String .
+  eq gbImagePlatform(Image) =
+     if gbImageCgbFlag(Image) == 192 then "CGB-only"
+     else if gbImageCgbFlag(Image) == 128 then "CGB-compatible"
+     else "DMG" fi fi .
+
+  *** Same presentation fields as headerInfo, but with image-backed reads.
+  *** Pass both calculated checksums through this helper so the global
+  *** checksum is scanned only once per report.
+  op gbImageHeaderInfoCalc : GBImage Nat Nat -> String .
+  eq gbImageHeaderInfoCalc(Image, HdrCalc, GlobCalc) =
+     "title=[" + gbImageTitle(Image) + "]" +
+     " platform=" + gbImagePlatform(Image) +
+     " cart=" + mbcName(gbImageCartType(Image)) +
+     " rom=" + string(romSizeKb(gbImageRomSizeCode(Image)), 10) + "KB" +
+     " ram=" + string(ramSizeBytes(gbImageRamSizeCode(Image)), 10) + "B" +
+     " ver=" + string(gbImageVersion(Image), 16) +
+     " hdrCk=" + ckPart(HdrCalc == gbImageHeaderChecksum(Image),
+                         gbImageHeaderChecksum(Image)) +
+     " calc=" + hex(HdrCalc) +
+     " globCk=" + ckPart16(GlobCalc == gbImageGlobalChecksumStored(Image),
+                            gbImageGlobalChecksumStored(Image)) +
+     " calc=" + hex4(GlobCalc) .
+
+  op gbImageHeaderInfo : GBImage -> String .
+  eq gbImageHeaderInfo(Image) =
+     gbImageHeaderInfoCalc(Image, gbImageHeaderChecksumCalc(Image),
+                           gbImageGlobalChecksumCalc(Image)) .
+
+  op gbImageSizeInfo : GBImage -> String .
+  eq gbImageSizeInfo(Image) =
+     "actual=" + string(gbImageLen(Image), 10) + "B declared=" +
+     string(romSizeBytes(gbImageRomSizeCode(Image)), 10) + "B " +
+     (if gbImageLen(Image) == romSizeBytes(gbImageRomSizeCode(Image))
+      then "size=OK" else "size=MISMATCH" fi) .
+
+endfm

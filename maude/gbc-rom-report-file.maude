@@ -1,0 +1,86 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-rom-report-file.maude
+***
+***  Standalone Maude batch entry point for a binary ROM triage report.
+***
+***  There is no driver language or shell logic in this file.  Edit the
+***  settings below, then run from the maude/ directory:
+***
+***    maude -allow-files -no-banner gbc-rom-report-file.maude
+***
+***  The final result is runResult(String) on success or runError(String) on
+***  a file error.  The report contains header/checksum facts, an optional
+***  linear disassembly probe, and a bounded explicit-entry CFG.
+***
+******************************************************************************
+
+load gbc-rom-cfg-file.maude .
+load gbc-rom-report.maude .
+
+mod GBC-ROM-REPORT-FILE is
+  pr GBC-ROM-FILE .
+  pr GBC-ROM-REPORT .
+
+  sort RunResult .
+  subsort RunResult < Configuration .
+  op runResult : String -> RunResult [ctor] .
+  op runError : String -> RunResult [ctor] .
+
+  *** ------------------------------------------------------------------
+  *** Edit these settings for the ROM and the bounded probe.
+  *** ------------------------------------------------------------------
+
+  *** Binary .gb/.gbc path.  Absolute paths are recommended when running
+  *** from another directory.
+  op reportRomPath : -> String .
+  eq reportRomPath = "game.gbc" .
+
+  *** Default: reset plus the five interrupt-vector candidates.  Replace
+  *** this with an explicit list to avoid those candidates, for example:
+  ***   smEntry(16384, 16384, 1) smEntryCat smEntryNil
+  op reportEntries : -> SM83Entries .
+  eq reportEntries = sm83DefaultEntries .
+
+  *** Maximum number of instructions explored by the syntactic CFG.
+  *** Zero disables exploration but retains an explicit zero-budget section.
+  op reportBudget : -> Nat .
+  eq reportBudget = 512 .
+
+  *** Linear disassembly origin and byte limit.  Limit zero disables this
+  *** optional probe.  The default origin is physical/CPU 0x0100, bank 0.
+  op reportDisasmFile : -> Nat .
+  eq reportDisasmFile = 256 .
+  op reportDisasmCpu : -> Nat .
+  eq reportDisasmCpu = 256 .
+  op reportDisasmBank : -> Nat .
+  eq reportDisasmBank = 0 .
+  op reportDisasmLimit : -> Nat .
+  eq reportDisasmLimit = 256 .
+
+  *** ------------------------------------------------------------------
+  *** External FILE reader to report adapter.  All analysis remains in
+  *** Maude; no result parsing or other driver logic is needed.
+  *** ------------------------------------------------------------------
+  vars O : Oid .
+  var Image : GBImage .
+  var Reason : String .
+  var Rest : Configuration .
+
+  rl [run-loaded] :
+    <> < O : gbRomReader | gbFileLoaded(Image) > Rest
+    => <> runResult(gbRomReport(Image, reportEntries, reportBudget,
+         reportDisasmFile, reportDisasmCpu, reportDisasmBank,
+         reportDisasmLimit)) .
+
+  rl [run-failed] :
+    <> < O : gbRomReader | gbFileFailed(Reason) > Rest
+    => <> runError(Reason) .
+
+  op gbReportRun : -> Configuration .
+  eq gbReportRun = gbRomRead(reportRomPath) .
+
+endm
+
+erew in GBC-ROM-REPORT-FILE : gbReportRun .
+quit
