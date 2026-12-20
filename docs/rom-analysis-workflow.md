@@ -40,6 +40,7 @@ gbc-core
   -> gbc-header / gbc-banked
   -> gbc-sm83
   -> gbc-cfg
+  -> gbc-sm83-transition (separate `mod`/`rl` layer when state execution is needed)
   -> optional text, graphics, font, music, or game profile
 ```
 
@@ -88,6 +89,16 @@ its records, but it is not a CPU transition system. It deliberately remains a
 bounded derived graph over explicit entries, byte ranges, and bank snapshots;
 it does not attempt to infer a complete runtime machine from a ROM image.
 
+For a small stateful execution question, use the separate
+`gbc-sm83-transition.maude` layer. It can fetch through an explicit MBC1
+snapshot and rewrite selected CPU/interrupt/stack/RAM transitions. Its generic
+surface currently covers selected base and 16-bit pair operations,
+`PUSH/POP rr` with AF masking, RST stack/vector effects, and all CB group
+shapes, but legal opcodes outside that
+surface are classified as unsupported. Opcode and memory-region dispatch are
+expressed with ordered equations instead of nested conditional ladders. It is
+a bounded proof model, not a replacement for the CFG and not a full emulator.
+
 ## 5. Interpretation boundaries
 
 The bounded ROM tools do **not** perform a global code/data heuristic. In
@@ -130,12 +141,14 @@ cd /home/user/maude-gbc-toolkit
 tests/run-tests.sh /home/user/maude-bin/maude
 ```
 
-The suite currently runs 626 obligations twice: once with concrete
-breadth-first `search` and once with direct term-to-term `vu-narrow`. This is
-534 former ground obligations plus 46 variable-bearing symbolic obligations,
-for 1252 proof witnesses total. The validated run has no no-solution
-obligations, warnings, or fatal errors. Treat these counts as a snapshot of the
-current suite, not as a universal guarantee after local edits.
+The functional suite currently runs 626 obligations twice: once with
+concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
+for 1,252 proof witnesses. The transition suite adds 46 `search` and 45
+`vu-narrow` bounded obligations, for 91 additional witnesses. The separate
+counterexample suite expects three `No solution` results. The validated full
+run has no unexpected no-solution obligations, warnings, or fatal errors. Treat
+these counts as a snapshot of the current suite, not as a universal guarantee
+after local edits.
 
 ### Independent Tetris probe
 
@@ -153,6 +166,7 @@ helpers. The current attached image passed all 24 proof witnesses: 12 concrete
 
 ```sh
 git diff --check
+/home/user/maude-bin/maude -no-banner maude/gbc-sm83-transition.maude
 tests/run-tests.sh /home/user/maude-bin/maude
 ```
 

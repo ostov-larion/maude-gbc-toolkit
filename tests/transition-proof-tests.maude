@@ -34,6 +34,69 @@ fmod TRANSITION-FIXTURES is
   op smMapRom : -> GBStr .
   eq smMapRom = parseHex("aa") .
 
+  op smCbRom : -> GBStr .
+  eq smCbRom = parseHex("cb 11") .
+
+  op smCbBitRom : -> GBStr .
+  eq smCbBitRom = parseHex("cb 7c") .
+
+  op smBaseRom : -> GBStr .
+  eq smBaseRom = parseHex("41") .
+
+  op smAluRom : -> GBStr .
+  eq smAluRom = parseHex("80") .
+
+  op smIncRom : -> GBStr .
+  eq smIncRom = parseHex("04") .
+
+  op smDecRom : -> GBStr .
+  eq smDecRom = parseHex("3d") .
+
+  op smImmLdRom : -> GBStr .
+  eq smImmLdRom = parseHex("06 2a") .
+
+  op smImmAddRom : -> GBStr .
+  eq smImmAddRom = parseHex("c6 02") .
+
+  op smRlcaRom : -> GBStr .
+  eq smRlcaRom = parseHex("07") .
+
+  op smRlaRom : -> GBStr .
+  eq smRlaRom = parseHex("17") .
+
+  op smLdHlRom : -> GBStr .
+  eq smLdHlRom = parseHex("21 34 12") .
+
+  op smIncBcRom : -> GBStr .
+  eq smIncBcRom = parseHex("03") .
+
+  op smAddHlRom : -> GBStr .
+  eq smAddHlRom = parseHex("09") .
+
+  op smRstRom : -> GBStr .
+  eq smRstRom = parseHex("cf") .
+
+  op smPushBcRom : -> GBStr .
+  eq smPushBcRom = parseHex("c5") .
+
+  op smPopBcRom : -> GBStr .
+  eq smPopBcRom = parseHex("c1") .
+
+  op smPushAfRom : -> GBStr .
+  eq smPushAfRom = parseHex("f5") .
+
+  op smPopAfRom : -> GBStr .
+  eq smPopAfRom = parseHex("f1") .
+
+  op smUnsupportedRom : -> GBStr .
+  eq smUnsupportedRom = parseHex("02") .
+
+  op smIllegalRom : -> GBStr .
+  eq smIllegalRom = parseHex("d3") .
+
+  op smRetiRom : -> GBStr .
+  eq smRetiRom = parseHex("d9") .
+
 endfm
 
 mod TRANSITION-PROOF is
@@ -42,12 +105,30 @@ mod TRANSITION-PROOF is
 
   sort ProofState .
   subsort SM83Machine < ProofState .
-  vars A F B C D E H L SP IME Halted Stopped IE IF Mode : Nat .
+  vars A F B C D E H L SP IME Halted Stopped IE IF Mode Op : Nat .
   vars ROM RAM : GBStr .
   var MBC : MBC1State .
   var Regs : SM83Regs .
   var CPU : SM83Cpu .
   var Phase : SM83Phase .
+
+  op smRetiStart : -> SM83Machine .
+  eq smRetiStart =
+    smMachine(smRetiRom, mbc1Init,
+      smCpu(0, 14, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
+      smFetch, replace(zeros(64), 14, 2, parseHex("34 12"))) .
+
+  op smPopBcStart : -> SM83Machine .
+  eq smPopBcStart =
+    smMachine(smPopBcRom, mbc1Init,
+      smCpu(0, 14, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
+      smFetch, replace(zeros(64), 14, 2, parseHex("78 56"))) .
+
+  op smPopAfStart : -> SM83Machine .
+  eq smPopAfStart =
+    smMachine(smPopAfRom, mbc1Init,
+      smCpu(0, 14, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
+      smFetch, replace(zeros(64), 14, 2, parseHex("f0 12"))) .
 
   op smTinyMemory : -> SM83Memory .
   eq smTinyMemory = smMemory(zeros(1), zeros(1), zeros(1),
@@ -62,6 +143,27 @@ mod TRANSITION-PROOF is
   op reachedCondZ : -> ProofState [ctor] .
   op reachedCondNZ : -> ProofState [ctor] .
   op reachedInterrupt : -> ProofState [ctor] .
+  op reachedCb : -> ProofState [ctor] .
+  op reachedCbBit : -> ProofState [ctor] .
+  op reachedBaseLd : -> ProofState [ctor] .
+  op reachedAlu : -> ProofState [ctor] .
+  op reachedInc : -> ProofState [ctor] .
+  op reachedDec : -> ProofState [ctor] .
+  op reachedImmLd : -> ProofState [ctor] .
+  op reachedImmAdd : -> ProofState [ctor] .
+  op reachedRlca : -> ProofState [ctor] .
+  op reachedRla : -> ProofState [ctor] .
+  op reachedLdHl : -> ProofState [ctor] .
+  op reachedIncBc : -> ProofState [ctor] .
+  op reachedAddHl : -> ProofState [ctor] .
+  op stackPushState : GBStr -> ProofState [ctor] .
+  op stackAfState : GBStr -> ProofState [ctor] .
+  op reachedPopBc : -> ProofState [ctor] .
+  op reachedPopAf : -> ProofState [ctor] .
+  op rstState : GBStr -> ProofState [ctor] .
+  op reachedReti : -> ProofState [ctor] .
+  op classifiedUnsupported : -> ProofState [ctor] .
+  op classifiedIllegal : -> ProofState [ctor] .
   op proofJp : -> ProofState [ctor] .
   op proofLdA : -> ProofState [ctor] .
   op proofCallRet : -> ProofState [ctor] .
@@ -69,6 +171,22 @@ mod TRANSITION-PROOF is
   op proofCondZ : -> ProofState [ctor] .
   op proofCondNZ : -> ProofState [ctor] .
   op proofInterrupt : -> ProofState [ctor] .
+  op proofCb : -> ProofState [ctor] .
+  op proofCbBit : -> ProofState [ctor] .
+  op proofBaseLd : -> ProofState [ctor] .
+  op proofAlu : -> ProofState [ctor] .
+  op proofInc : -> ProofState [ctor] .
+  op proofDec : -> ProofState [ctor] .
+  op proofImmLd : -> ProofState [ctor] .
+  op proofImmAdd : -> ProofState [ctor] .
+  op proofRlca : -> ProofState [ctor] .
+  op proofRla : -> ProofState [ctor] .
+  op proofLdHl : -> ProofState [ctor] .
+  op proofIncBc : -> ProofState [ctor] .
+  op proofAddHl : -> ProofState [ctor] .
+  op proofPopBc : -> ProofState [ctor] .
+  op proofPopAf : -> ProofState [ctor] .
+  op proofReti : -> ProofState [ctor] .
   op goodMbc : -> ProofState [ctor] .
   op goodCpu : -> ProofState [ctor] .
   op badMbc : -> ProofState [ctor] .
@@ -109,18 +227,128 @@ mod TRANSITION-PROOF is
      => reachedMbcWrite [narrowing] .
   rl [cond-z-observer] :
      smMachine(ROM, MBC,
-       smCpu(4, SP, smRegs(A, 128, B, C, D, E, H, L),
+       smCpu(4, SP, smRegs(A, 192, B, C, D, E, H, L),
              IME, Halted, Stopped, IE, IF), Phase, RAM)
      => reachedCondZ [narrowing] .
   rl [cond-nz-observer] :
      smMachine(ROM, MBC,
-       smCpu(6, SP, smRegs(A, 0, B, C, D, E, H, L),
+       smCpu(6, SP, smRegs(A, 112, B, C, D, E, H, L),
              IME, Halted, Stopped, IE, IF), Phase, RAM)
      => reachedCondNZ [narrowing] .
   rl [interrupt-observer] :
      smMachine(ROM, MBC,
        smCpu(64, 14, Regs, 0, Halted, Stopped, 1, 0), Phase, RAM)
      => reachedInterrupt [narrowing] .
+  rl [cb-observer] :
+     smMachine(ROM, MBC,
+       smCpu(2, 16, smRegs(0, 0, 0, 2, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedCb [narrowing] .
+  rl [cb-bit-observer] :
+     smMachine(ROM, MBC,
+       smCpu(2, 16, smRegs(0, 32, 0, 0, 0, 0, 128, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedCbBit [narrowing] .
+  rl [base-ld-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 0, 18, 18, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedBaseLd [narrowing] .
+  rl [alu-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(3, 0, 2, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedAlu [narrowing] .
+  rl [inc-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 48, 16, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedInc [narrowing] .
+  rl [dec-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(255, 112, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedDec [narrowing] .
+  rl [imm-ld-observer] :
+     smMachine(ROM, MBC,
+       smCpu(2, 16, smRegs(0, 0, 42, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedImmLd [narrowing] .
+  rl [imm-add-observer] :
+     smMachine(ROM, MBC,
+       smCpu(2, 16, smRegs(3, 0, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedImmAdd [narrowing] .
+  rl [rlca-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(1, 16, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedRlca [narrowing] .
+  rl [rla-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(1, 0, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedRla [narrowing] .
+  rl [ld-hl-observer] :
+     smMachine(ROM, MBC,
+       smCpu(3, 16, smRegs(0, 0, 0, 0, 0, 0, 18, 52),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedLdHl [narrowing] .
+  rl [inc-bc-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 48, 1, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedIncBc [narrowing] .
+  rl [add-hl-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 128, 1, 0, 0, 0, 2, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedAddHl [narrowing] .
+  rl [push-bc-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 14, smRegs(0, 0, 18, 52, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => stackPushState(RAM) [narrowing] .
+  rl [push-bc-stack-observer] :
+     stackPushState(RAM) => goal(at(RAM, 14) == 52 and at(RAM, 15) == 18)
+     [narrowing] .
+  rl [push-af-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 14, smRegs(18, 255, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => stackAfState(RAM) [narrowing] .
+  rl [push-af-stack-observer] :
+     stackAfState(RAM) => goal(at(RAM, 14) == 240 and at(RAM, 15) == 18)
+     [narrowing] .
+  rl [pop-bc-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(0, 0, 86, 120, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedPopBc [narrowing] .
+  rl [pop-af-observer] :
+     smMachine(ROM, MBC,
+       smCpu(1, 16, smRegs(18, 240, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => reachedPopAf [narrowing] .
+  rl [rst-observer] :
+     smMachine(ROM, MBC,
+       smCpu(8, 14, smRegs(0, 0, 0, 0, 0, 0, 0, 0),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+     => rstState(RAM) [narrowing] .
+  rl [rst-stack-observer] :
+     rstState(RAM) => goal(at(RAM, 14) == 1 and at(RAM, 15) == 0)
+     [narrowing] .
+  rl [reti-observer] :
+     smMachine(ROM, MBC,
+       smCpu(4660, 16, smRegs(A, F, B, C, D, E, H, L), 1, 0, Stopped, IE, IF),
+       smFetch, RAM)
+     => reachedReti [narrowing] .
+  rl [unsupported-observer] :
+     smMachine(ROM, MBC, CPU, smUnsupportedState(Op), RAM)
+     => classifiedUnsupported [narrowing] .
+  rl [illegal-observer] :
+     smMachine(ROM, MBC, CPU, smIllegalState(Op), RAM)
+     => classifiedIllegal [narrowing] .
 
   rl [observer-jp] : reachedJp => proofJp [narrowing] .
   rl [observer-ld-a] : reachedLdA => proofLdA [narrowing] .
@@ -129,6 +357,22 @@ mod TRANSITION-PROOF is
   rl [observer-cond-z] : reachedCondZ => proofCondZ [narrowing] .
   rl [observer-cond-nz] : reachedCondNZ => proofCondNZ [narrowing] .
   rl [observer-interrupt] : reachedInterrupt => proofInterrupt [narrowing] .
+  rl [observer-cb] : reachedCb => proofCb [narrowing] .
+  rl [observer-cb-bit] : reachedCbBit => proofCbBit [narrowing] .
+  rl [observer-base-ld] : reachedBaseLd => proofBaseLd [narrowing] .
+  rl [observer-alu] : reachedAlu => proofAlu [narrowing] .
+  rl [observer-inc] : reachedInc => proofInc [narrowing] .
+  rl [observer-dec] : reachedDec => proofDec [narrowing] .
+  rl [observer-imm-ld] : reachedImmLd => proofImmLd [narrowing] .
+  rl [observer-imm-add] : reachedImmAdd => proofImmAdd [narrowing] .
+  rl [observer-rlca] : reachedRlca => proofRlca [narrowing] .
+  rl [observer-rla] : reachedRla => proofRla [narrowing] .
+  rl [observer-ld-hl] : reachedLdHl => proofLdHl [narrowing] .
+  rl [observer-inc-bc] : reachedIncBc => proofIncBc [narrowing] .
+  rl [observer-add-hl] : reachedAddHl => proofAddHl [narrowing] .
+  rl [observer-pop-bc] : reachedPopBc => proofPopBc [narrowing] .
+  rl [observer-pop-af] : reachedPopAf => proofPopAf [narrowing] .
+  rl [observer-reti] : reachedReti => proofReti [narrowing] .
   rl [finish-jp] : proofJp => proved [narrowing] .
   rl [finish-ld-a] : proofLdA => proved [narrowing] .
   rl [finish-call-ret] : proofCallRet => proved [narrowing] .
@@ -136,6 +380,22 @@ mod TRANSITION-PROOF is
   rl [finish-cond-z] : proofCondZ => proved [narrowing] .
   rl [finish-cond-nz] : proofCondNZ => proved [narrowing] .
   rl [finish-interrupt] : proofInterrupt => proved [narrowing] .
+  rl [finish-cb] : proofCb => proved [narrowing] .
+  rl [finish-cb-bit] : proofCbBit => proved [narrowing] .
+  rl [finish-base-ld] : proofBaseLd => proved [narrowing] .
+  rl [finish-alu] : proofAlu => proved [narrowing] .
+  rl [finish-inc] : proofInc => proved [narrowing] .
+  rl [finish-dec] : proofDec => proved [narrowing] .
+  rl [finish-imm-ld] : proofImmLd => proved [narrowing] .
+  rl [finish-imm-add] : proofImmAdd => proved [narrowing] .
+  rl [finish-rlca] : proofRlca => proved [narrowing] .
+  rl [finish-rla] : proofRla => proved [narrowing] .
+  rl [finish-ld-hl] : proofLdHl => proved [narrowing] .
+  rl [finish-inc-bc] : proofIncBc => proved [narrowing] .
+  rl [finish-add-hl] : proofAddHl => proved [narrowing] .
+  rl [finish-pop-bc] : proofPopBc => proved [narrowing] .
+  rl [finish-pop-af] : proofPopAf => proved [narrowing] .
+  rl [finish-reti] : proofReti => proved [narrowing] .
 endm
 
 *** ------------------------------------------------------------------
@@ -258,6 +518,137 @@ search [1,8] in TRANSITION-PROOF :
 vu-narrow [1,8] in TRANSITION-PROOF :
   smStart(smMbcWriteRom, 0, 16) =>* proved .
 
+*** Generic base and CB execution: LD r,r', ALU, rotate, and BIT.
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smCbRom, 0, 16, smRegs(0, 0, 0, 1, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smCbRom, 0, 16, smRegs(0, 0, 0, 1, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smCbBitRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 128, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smCbBitRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 128, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smBaseRom, 0, 16, smRegs(0, 0, 0, 18, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smBaseRom, 0, 16, smRegs(0, 0, 0, 18, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smAluRom, 0, 16, smRegs(1, 0, 2, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smAluRom, 0, 16, smRegs(1, 0, 2, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncRom, 0, 16, smRegs(0, 16, 15, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncRom, 0, 16, smRegs(0, 16, 15, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smDecRom, 0, 16, smRegs(0, 16, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smDecRom, 0, 16, smRegs(0, 16, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smImmLdRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smImmLdRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smImmAddRom, 0, 16, smRegs(1, 16, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smImmAddRom, 0, 16, smRegs(1, 16, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smRlcaRom, 0, 16, smRegs(128, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smRlcaRom, 0, 16, smRegs(128, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smRlaRom, 0, 16, smRegs(0, 16, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smRlaRom, 0, 16, smRegs(0, 16, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smLdHlRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smLdHlRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncBcRom, 0, 16, smRegs(0, 48, 0, 255, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smIncBcRom, 0, 16, smRegs(0, 48, 0, 255, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,8] in TRANSITION-PROOF :
+  smStartRegs(smAddHlRom, 0, 16, smRegs(0, 128, 1, 0, 0, 0, 1, 0))
+  =>* proved .
+vu-narrow [1,8] in TRANSITION-PROOF :
+  smStartRegs(smAddHlRom, 0, 16, smRegs(0, 128, 1, 0, 0, 0, 1, 0))
+  =>* proved .
+
+search [1,6] in TRANSITION-PROOF :
+  smStart(smRstRom, 0, 16) =>* proved .
+vu-narrow [1,6] in TRANSITION-PROOF :
+  smStart(smRstRom, 0, 16) =>* proved .
+
+search [1,6] in TRANSITION-PROOF :
+  smStartRegs(smPushBcRom, 0, 16, smRegs(0, 0, 18, 52, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,6] in TRANSITION-PROOF :
+  smStartRegs(smPushBcRom, 0, 16, smRegs(0, 0, 18, 52, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,6] in TRANSITION-PROOF : smPopBcStart =>* proved .
+vu-narrow [1,6] in TRANSITION-PROOF : smPopBcStart =>* proved .
+
+search [1,6] in TRANSITION-PROOF :
+  smStartRegs(smPushAfRom, 0, 16, smRegs(18, 255, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+vu-narrow [1,6] in TRANSITION-PROOF :
+  smStartRegs(smPushAfRom, 0, 16, smRegs(18, 255, 0, 0, 0, 0, 0, 0))
+  =>* proved .
+
+search [1,6] in TRANSITION-PROOF : smPopAfStart =>* proved .
+vu-narrow [1,6] in TRANSITION-PROOF : smPopAfStart =>* proved .
+
+search [1,6] in TRANSITION-PROOF : smRetiStart =>* proved .
+vu-narrow [1,6] in TRANSITION-PROOF : smRetiStart =>* proved .
+
+*** Legal-but-unimplemented and illegal opcodes terminate in explicit
+*** classification states rather than silently becoming proven code paths.
+search [1,3] in TRANSITION-PROOF :
+  smStart(smUnsupportedRom, 0, 16) =>* classifiedUnsupported .
+vu-narrow [1,3] in TRANSITION-PROOF :
+  smStart(smUnsupportedRom, 0, 16) =>* classifiedUnsupported .
+search [1,3] in TRANSITION-PROOF :
+  smStart(smIllegalRom, 0, 16) =>* classifiedIllegal .
+vu-narrow [1,3] in TRANSITION-PROOF :
+  smStart(smIllegalRom, 0, 16) =>* classifiedIllegal .
+
 *** CP flag update plus both conditional-control-flow outcomes.
 search [1,10] in TRANSITION-PROOF :
   smStartRegs(smCondRom, 0, 16, smRegs(66, 0, 0, 0, 0, 0, 0, 0))
@@ -273,15 +664,11 @@ vu-narrow [1,10] in TRANSITION-PROOF :
   smStartRegs(smCondRom, 0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0))
   =>* proved .
 
-*** One symbolic narrowing step keeps ROM/RAM variables and exposes the
-*** fetched opcode as a symbolic term rather than exploring a full ROM.
+*** One symbolic narrowing step keeps the opcode variable and exposes the
+*** fetch-phase projection without expanding a full ROM.
 vu-narrow [1,1] in TRANSITION-PROOF :
-  smMachine(ROM:GBStr, mbc1(1, 1, 0, 0),
-    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
-    smFetch, RAM:GBStr) =>*
-  smMachine(ROM:GBStr, mbc1(1, 1, 0, 0),
-    smCpu(0, 16, smRegs(0, 0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0),
-    smExecOp(Op:Nat), RAM:GBStr) .
+  smFetchPhase(Op:Nat, smRegs(0, 0, 0, 0, 0, 0, 0, 0)) =>*
+  smExecOp(Op:Nat) .
 
 *** Symbolic interrupt narrowing keeps ROM and stack image variables.
 vu-narrow [1,2] in TRANSITION-PROOF :

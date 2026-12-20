@@ -1,0 +1,137 @@
+# TODO and coverage ledger
+
+This file is the source of truth for unfinished work behind the GBC Toolkit
+assessment. It records the boundary between the current bounded proof
+foundation and the requested end state. It is deliberately conservative: a
+passing fixture is not counted as full hardware, game, or ROM coverage.
+
+**Last reviewed:** 2026-12-20
+
+Status vocabulary:
+
+- **baseline** — useful implemented functionality exists, but it is not a
+  complete game-specific or runtime analyzer;
+- **partial** — a bounded or selected foundation exists and is executable;
+- **absent** — no implementation currently satisfies the requested capability;
+- **blocked** — the design is known, but the current `GBStr` representation or
+  missing external evidence prevents scalable completion.
+
+## Current validation snapshot
+
+Validated with the local Maude 3.5.1 binary:
+
+```text
+tests/toolkit-tests.maude             626 search + 626 vu-narrow = 1,252 witnesses
+tests/transition-proof-tests.maude     46 search +  45 vu-narrow =    91 witnesses
+tests/transition-counterexample-tests.maude                         3 expected no-solution checks
+```
+
+The transition model and proof fixtures are intentionally still bounded. The
+last full command is:
+
+```sh
+tests/run-tests.sh /home/user/maude-bin/maude
+```
+
+Re-run it after every change to the model, fixtures, or documentation claims
+about counts.
+
+## Requirement matrix
+
+| # | Requested capability | Status | Current evidence | Exit condition for completion |
+|---:|---|---|---|---|
+| 1 | Full SM83 rewrite execution | **partial** | `gbc-sm83-transition.maude` has explicit CPU/phase state, selected dedicated rules, generic 8-bit `LD`/ALU/INC/DEC groups, selected 16-bit pair loads/increments/`ADD HL,rr`, `PUSH/POP rr` with AF masking, RST stack/vector effects, CB groups, interrupts, stack helpers, unsupported and illegal phases. | Every legal base and CB opcode has tested operand, flag, memory, PC, stack, interrupt, and timing semantics, with no unsupported legal opcode left in the executable surface. |
+| 2 | Complete dynamic MBC1 | **partial** | Bounded MBC1 register algebra, effective bank mapping, mode 0/1 ROM windows, external-RAM banking, ROM/RAM read/write helpers, and one CPU MBC-write path. | Every MBC1-relevant CPU write path updates a shared runtime snapshot; ROM/RAM reads, aliasing, forbidden values, mode changes, and bank limits are covered by exhaustive bounded properties. |
+| 3 | GBC hardware state | **partial foundation** | CPU IE/IF/IME, interrupt vectors, abstract VRAM/WRAM/OAM/I/O/HRAM/external-RAM map, and stack/RAM images exist. | Add a coherent bus-visible state for PPU/LCD modes, timers, serial, joypad, DMA/HDMA, speed/key1, palette/VRAM/WRAM banking, boot/interrupt behavior, and documented timing or an explicit abstraction contract for each device. |
+| 4 | Scalable full-ROM CFG | **partial / blocked** | `gbc-cfg.maude` provides explicit-entry bank-aware bounded CFG/xrefs. A flat `GBStr` full-image attempt was killed with status 137. | Replace or augment the flat term with a compact byte-array/stream representation and implement bounded multi-bank worklists that can process a complete ROM with reproducible resource limits. |
+| 5 | Indirect-jump/value analysis | **partial foundation** | Decoder/CFG marks `JP (HL)` dynamic; transition state has registers and `smHL`, but no abstract value-set or provenance analysis. | Add an abstract domain for register/flag/stack/bank values, transfer functions, jump-table recovery, call-target sets, join/widening, and sound unknown-target reporting. |
+| 6 | Evidence-based code/data separation | **absent** | The toolkit requires explicit seeds/ranges and intentionally does not infer global code/data boundaries. | Define evidence records and a conservative classifier that combines explicit entries, CFG reachability, references, bank state, data consumers, compression/text signatures, and negative evidence without silently converting hypotheses into facts. |
+| 7 | Data/compression analyzers | **baseline / partial** | Explicit graphics/music compression profiles, bounded dumps, pointer/layout helpers, and raw/RLE/LZSS profile primitives exist. | Add game-independent candidate discovery plus profile validation, decompression bounds, malformed-stream diagnostics, cross-reference provenance, and corpus-tested game-specific analyzers. |
+| 8 | Text-engine analysis | **baseline / partial** | `.tbl` codecs, pointer/string helpers, bounded token/command dumps, and explicit terminator/profile support exist. | Model command operands, multi-byte terminators, MTE expansion, banked pointer tables, text call sites, automatic candidate discovery, and per-game engine control flow with tests. |
+| 9 | Full audio-engine modeling | **baseline / partial** | APU register/event/MIDI baseline and explicit engine profiles for command tables, channels, pointers, loops, and compression exist. | Model a complete selected engine's runtime state: channel scheduling, tempo/ticks, instruments/waves/noise, effects, loops/calls/returns, hardware writes, bank switching, and validated rendering or trace comparison. |
+
+## Work packages
+
+### P0 — transition-model correctness
+
+- [ ] Enumerate every legal base opcode and every CB opcode against
+      `gbc-sm83.maude`; mark each as dedicated, generic, or intentionally
+      unsupported with a machine-readable reason.
+- [ ] Add per-opcode witnesses for register operands and `(HL)` operands,
+      including aliasing cases such as `LD (HL),(HL)` being `HALT` rather than
+      a generic load.
+- [ ] Complete flag semantics for 8-bit ALU, rotates/shifts, `INC`/`DEC`,
+      16-bit arithmetic, `DAA`, `SCF`, `CCF`, `CPL`, and flag-preserving ops.
+- [ ] Extend the current immediate, pair, and restart semantics with complete
+      stack, conditional-call/return, and memory-I/O instruction coverage and
+      exact PC/stack effects for every supported form.
+- [ ] Specify the abstraction contract for `EI`, `DI`, `HALT`, `STOP`, RETI,
+      pending interrupts, and the HALT bug instead of treating all as ordinary
+      one-step flags.
+- [ ] Decide whether cycle timing is modeled or explicitly abstracted; if
+      abstracted, keep timing-sensitive hardware outside the claimed model.
+- [ ] Strengthen proof observers so each fixture checks the intended endpoint
+      and cannot pass by executing zero-filled bytes after the fixture.
+
+### P1 — dynamic MBC1 and hardware boundary
+
+- [ ] Route all CPU-visible memory reads/writes through one bus abstraction;
+      do not maintain separate unconnected ROM/RAM and `SM83Memory` paths.
+- [ ] Cover MBC1 writes at `0000–1fff`, `2000–3fff`, `4000–5fff`, and
+      `6000–7fff` from every instruction form that can write memory.
+- [ ] Add exhaustive bounded properties for raw versus effective low-bank
+      values, mode changes, high-bank aliasing, RAM enable, RAM-bank selection,
+      and out-of-range accesses.
+- [ ] Choose and document the hardware fidelity level for timers, LCD/PPU,
+      DMA, serial, joypad, CGB speed/palette/VRAM/WRAM banks, and boot state.
+- [ ] Add counterexamples for each deliberately unsupported hardware behavior.
+
+### P2 — scalable ROM and indirect control flow
+
+- [ ] Prototype a compact immutable byte array or memory-mapped external
+      representation; benchmark it against the flat `GBStr` representation.
+- [ ] Build a bounded multi-bank CFG worklist over physical offsets plus MBC
+      snapshots, with deduplication and explicit limits.
+- [ ] Add abstract interpretation for register pairs, `HL`-based jumps, stack
+      returns, dispatch tables, bank writes, and unknown values.
+- [ ] Preserve evidence/provenance on every edge: ROM hash, physical offset,
+      CPU address, bank snapshot, seed, budget, and reason for the edge.
+- [ ] Define conservative code/data states (`code`, `data`, `mixed`,
+      `unknown`) and record supporting and conflicting evidence.
+
+### P3 — data, text, and audio engines
+
+- [ ] Add candidate scanners that emit hypotheses rather than selecting a
+      profile automatically.
+- [ ] Extend compression profiles with stream validation, decoded-size limits,
+      malformed-input errors, and physical/decoded provenance.
+- [ ] Extend text profiles with command grammars, operands, MTE, multi-byte
+      terminators, pointer-table recovery, and call-site evidence.
+- [ ] Select at least one real game audio engine and specify its complete
+      channel/runtime state before claiming full audio support.
+- [ ] Validate text, compression, graphics, and audio results against external
+      tools or a documented disassembly, keeping copyrighted ROMs out of the
+      repository.
+
+## Documentation and release checklist
+
+- [ ] Keep `README.md`, `docs/README.md`, `docs/architecture.md`,
+      `docs/sm83.md`, `docs/rom-analysis-workflow.md`, and this file aligned
+      with the actual test counts and module surface; the current transition
+      snapshot is 46 search plus 45 vu-narrow obligations.
+- [ ] Update the transition-model document whenever a new opcode, hardware
+      component, or proof fixture is added.
+- [ ] Record a reproducible command, bound, result, and limitation for every
+      full-ROM or external-ROM experiment.
+- [ ] Run `git diff --check` and `tests/run-tests.sh /home/user/maude-bin/maude`
+      before committing.
+- [ ] Do not describe bounded witnesses as full SM83, full hardware, full-ROM,
+      automatic code/data, or complete game-engine coverage.
+
+## Explicit non-goals until the exit conditions above are met
+
+The repository must not claim that it currently provides a cycle-accurate
+emulator, complete SM83 execution, complete dynamic MBC1 runtime semantics,
+complete GBC hardware, scalable full-ROM reachability, sound indirect-value
+analysis, automatic code/data separation, universal text/compression discovery,
+or a complete audio-engine model.

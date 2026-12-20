@@ -70,3 +70,13 @@ Useful references used during the investigation:
 The same physical-address rule applies to graphics: `address` is always a ROM
 file offset and `length` is the encoded byte count. Graphics layouts, CGB
 attribute maps and compression profiles are explicit for the same reason.
+
+## Coverage boundary
+
+This profile module is a reusable baseline, not a complete audio-engine model.
+It can represent explicit command tables, channel/pointer layouts, bounded
+traces, loops, and compression descriptors, but it does not automatically
+recover or execute a commercial game's scheduler, channel state, bank writes,
+APU timing, instruments, effects, or hardware interaction. A complete engine
+must be selected and documented as a game-specific work package in
+[`../TODO.md`](../TODO.md), with external trace or disassembly validation.
