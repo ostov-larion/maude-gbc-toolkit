@@ -50,7 +50,7 @@ gbc-toolkit/
 ├── data/
 │   └── fonts/             образцы шрифтов (BDF, PSF1, raw F16, мини-BDF для тестов)
 ├── tests/
-│   ├── toolkit-tests.maude  355 проверок (reduce ... == true)
+│   ├── toolkit-tests.maude  376 проверок (reduce ... == true)
 │   └── run-tests.sh         прогон + подсчёт true/false/Warning
 ```
 
@@ -152,7 +152,7 @@ headerInfo(ROM)               --- сводка одной строкой (см. 
 
 ```
 title=[TESTGAME] platform=DMG cart=MBC5+RAM+BATTERY rom=32KB ram=0B
-ver=0 hdrCk=OK:12 calc=12 globCk=OK:e7 calc=02e7
+ver=0 hdrCk=OK:12 calc=12 globCk=OK:02e7 calc=02e7
 ```
 
 ---
@@ -225,6 +225,11 @@ parseTbl("00=<END>\n41=A\n")     --- String → Table
 asciiTable                        --- встроенная таблица 0x20..0x7E
 tSize(T), tFind(T, code), hasEntry(T, code)
 ```
+
+> **Важно:** у Game Boy / GBC нет единой стандартной кодировки игровых
+> строк. `asciiTable` — только удобная таблица 0x20..0x7E; применять её к ROM
+> можно лишь после подтверждения, что игра использует такие коды. Для игрового
+> текста нужна таблица конкретной игры и её правила терминаторов/управляющих кодов.
 
 ### Кодеки
 
@@ -790,7 +795,7 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 
 ## Статус
 
-* 355 проверок в `tests/toolkit-tests.maude` — все `true`, предупреждений 0.
+* 376 проверок в `tests/toolkit-tests.maude` — все `true`, предупреждений 0.
 * Все 11 модулей загружаются без `Warning` (Maude 3.5.1):
   `gbc-core`, `gbc-header`, `gbc-banked`, `gbc-text`, `gbc-romtext`,
   `gbc-bits`, `gbc-num`, `gbc-patch`, `gbc-gfx`, `gbc-music`, `gbc-font`.
@@ -807,5 +812,8 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 Тулкит находится в процессе исправления. Не используйте автоматический поиск
 свободного места для записи без независимой разметки ROM: нулевые байты могут
 быть данными. Модели MBC, MIDI и проверка повреждённых патчей пока не прошли
-полной корректировки. Выборочный тест заголовка Tetris DX: `tests/tetris-header.sh
-/path/to/rom /path/to/maude`; ROM в репозитории нет.
+полной корректировки. Smoke-тест полного образа Tetris DX:
+`tests/tetris-header.sh /path/to/rom /path/to/maude` проверяет заголовок,
+размер/банки, обе контрольные суммы и выбранный 2bpp-блок. Игровые строки
+Tetris DX пока не декодированы: таблица символов/указателей не установлена;
+ROM в репозитории не хранится.
