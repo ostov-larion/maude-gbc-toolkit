@@ -27,6 +27,7 @@ OUT="$(cd "$SCRIPT_DIR" && MAUDE_LIB="$SCRIPT_DIR/../maude" \
         "$MAUDE_BIN" toolkit-tests.maude 2>&1)"
 STATUS=$?
 
+PASS_EXPECTED=$(grep -c "^reduce " "$SCRIPT_DIR/toolkit-tests.maude")
 PASS=$(printf '%s\n' "$OUT" | grep -c 'result Bool: true')
 FAIL=$(printf '%s\n' "$OUT" | grep -c 'result Bool: false')
 WARN=$(printf '%s\n' "$OUT" | grep -c 'Warning')
@@ -35,13 +36,13 @@ FATAL=$(printf '%s\n' "$OUT" | grep -cE 'Fatal error|stack overflow')
 echo "----------------------------------------------------------"
 echo "  GBC toolkit: тесты"
 echo "----------------------------------------------------------"
-echo "  пройдено (true):   $PASS"
+echo "  пройдено (true):   $PASS из $PASS_EXPECTED"
 echo "  провалено (false): $FAIL"
 echo "  предупреждений:    $WARN"
 echo "  фатальных ошибок:  $FATAL"
 echo "----------------------------------------------------------"
 
-if [ "$STATUS" -ne 0 ] || [ "$FAIL" -ne 0 ] || [ "$WARN" -ne 0 ] || [ "$FATAL" -ne 0 ] || [ "$PASS" -eq 0 ]; then
+if [ "$STATUS" -ne 0 ] || [ "$FAIL" -ne 0 ] || [ "$WARN" -ne 0 ] || [ "$FATAL" -ne 0 ] || [ "$PASS" -ne "$PASS_EXPECTED" ]; then
   echo "РЕЗУЛЬТАТ: FAIL"
   # показать подробности по провалам
   printf '%s\n' "$OUT" | awk 'BEGIN{RS="=========================================="} /result Bool: false|Warning|Fatal/ {print}' | head -40

@@ -134,12 +134,12 @@ fmod GBC-BANKED is
      else if N < 53248 then "WRAM0"
      else if N < 57344 then "WRAMX"
      else if N < 65024 then "ECHO"
-     else if N < 65280 then "OAM"
-     else if N < 65344 then "UNUSABLE"
+     else if N < 65184 then "OAM"
+     else if N < 65280 then "UNUSABLE"
      else if N < 65408 then "IO"
      else if N < 65535 then "HRAM"
-     else "IE"
-     fi fi fi fi fi fi fi fi fi fi fi .
+     else if N == 65535 then "IE" else "INVALID"
+     fi fi fi fi fi fi fi fi fi fi fi fi .
 
   *** Краткая сводка по ROM: сколько банков, сколько байт.
   op romInfo : GBStr -> String .

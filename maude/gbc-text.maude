@@ -56,7 +56,7 @@ fmod GBC-TEXT is
   eq tFind(tent(M, X) ⁏ T, N) = tFind(T, N) [owise] .
 
   op tHas : Table Nat -> Bool .
-  eq tHas(T, N) = (tFind(T, N) == "") and (hasEntry(T, N)) .
+  eq tHas(T, N) = hasEntry(T, N) .
 
   op hasEntry : Table Nat -> Bool .
   eq hasEntry(tnil, N) = false .
@@ -202,11 +202,15 @@ fmod GBC-TEXT is
      fi fi .
 
 
+  op tblTrimCR : String -> String .
+  eq tblTrimCR(X) = if length(X) > 0 and substr(X, sd(length(X), 1), 1) == char(13)
+                    then substr(X, 0, sd(length(X), 1)) else X fi .
+
   op parseTbl : String -> Table .
   eq parseTbl(X) =
      if length(X) == 0 then tnil
      else if substr(X, 0, 1) == char(10) then parseTbl(substr(X, 1, length(X)))
-     else parseTblLine(lineOf(X)) ⁏ parseTbl(restOf(X))
+     else parseTblLine(tblTrimCR(lineOf(X))) ⁏ parseTbl(restOf(X))
      fi fi .
 
 endfm
