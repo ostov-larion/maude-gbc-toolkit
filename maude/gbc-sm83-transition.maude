@@ -16,7 +16,7 @@ mod GBC-SM83-TRANSITION is
 
   vars Enable Low High Mode Address Value CpuAddress Count : Nat .
   vars A F B C D E H L PC SP IME Halted Stopped IE IF N Index : Nat .
-  vars Op X Y Z Group Bit Val Carry Result Tmp : Nat .
+  vars Op X Y Z Group Bit Val Carry Result Tmp Selector : Nat .
   vars Ext Vram Wram Oam Io Hram : GBStr .
   vars ROM RAM : GBStr .
   var Mem : SM83Memory .
@@ -385,10 +385,14 @@ mod GBC-SM83-TRANSITION is
   eq smAluRegs(Regs, RAM, Op) =
      smAluRegsGo(Regs, RAM, (Op quo 8) rem 8, Op rem 8) .
 
+  op smAluCarry : Nat Nat -> Nat .
+  eq smAluCarry(Group, F) =
+     if Group == 1 or Group == 3 then smFlagC(F) else 0 fi .
+
   op smAluRegsGo : SM83Regs GBStr Nat Nat -> SM83Regs .
   eq smAluRegsGo(Regs, RAM, Group, Index) =
      smAluRegsResult(Regs, Group,
-       smRead8(Regs, RAM, Index), smFlagC(smF(Regs))) .
+       smRead8(Regs, RAM, Index), smAluCarry(Group, smF(Regs))) .
 
   op smAluRegsResult : SM83Regs Nat Nat Nat -> SM83Regs .
   eq smAluRegsResult(Regs, Group, Value, Carry) =
@@ -420,11 +424,43 @@ mod GBC-SM83-TRANSITION is
      then if Op == 118 then false else true fi
      else if Op >= 128 and Op <= 191 then true else false fi fi fi .
 
+  *** Immediate LD r,d8 and immediate ALU forms use a separate phase so their
+  *** operand fetch and two-byte PC advance cannot overlap the one-byte groups.
+  op smImmediateSupported : Nat -> Bool .
+  eq smImmediateSupported(Op) =
+     if Op >= 6 and Op <= 62 and Op rem 8 == 6 then true
+     else (Op == 198 or Op == 206 or Op == 214 or Op == 222
+           or Op == 230 or Op == 238 or Op == 246) fi .
+
+  op smImmediateAluGroup : Nat -> Nat .
+  eq smImmediateAluGroup(198) = 0 .
+  eq smImmediateAluGroup(206) = 1 .
+  eq smImmediateAluGroup(214) = 2 .
+  eq smImmediateAluGroup(222) = 3 .
+  eq smImmediateAluGroup(230) = 4 .
+  eq smImmediateAluGroup(238) = 5 .
+  eq smImmediateAluGroup(246) = 6 .
+  eq smImmediateAluGroup(Op) = 0 [owise] .
+
+  op smImmediateRegs : SM83Regs Nat Nat -> SM83Regs .
+  eq smImmediateRegs(Regs, Value, Op) =
+     if Op < 64
+     then smWrite8Reg(Regs, (Op quo 8) rem 8, Value)
+     else smAluRegsResult(Regs, smImmediateAluGroup(Op), Value,
+                           smAluCarry(smImmediateAluGroup(Op), smF(Regs))) fi .
+
+  op smImmediateRam : SM83Regs GBStr Nat Nat -> GBStr .
+  eq smImmediateRam(Regs, RAM, Op, Value) =
+     if Op < 64 and (Op quo 8) rem 8 == 6
+     then replace(RAM, smHL(Regs), 1, p(Value rem 256))
+     else RAM fi .
+
   *** These opcodes already have dedicated rules below; all other legal
   *** opcodes are kept distinct from the generic base/CB semantics.
   op smSpecialOpcode : Nat -> Bool .
   eq smSpecialOpcode(Op) =
-     (Op == 0 or Op == 16 or Op == 32 or Op == 40 or Op == 62
+     (Op == 0 or Op == 7 or Op == 15 or Op == 16 or Op == 23
+      or Op == 31 or Op == 32 or Op == 40 or Op == 62
       or Op == 118 or Op == 194 or Op == 195 or Op == 201
       or Op == 202 or Op == 205 or Op == 217 or Op == 233
       or Op == 234 or Op == 243 or Op == 251 or Op == 254) .
@@ -456,6 +492,24 @@ mod GBC-SM83-TRANSITION is
   eq smCbRotateCarry(5, Val) = bitAt(Val, 0) .
   eq smCbRotateCarry(6, Val) = 0 .
   eq smCbRotateCarry(7, Val) = bitAt(Val, 0) .
+
+  *** Accumulator rotates use the same value/carry kernels as CB rotates,
+  *** but force Z=0 as required by RLCA/RRCA/RLA/RRA.
+  op smAccRotateSupported : Nat -> Bool .
+  eq smAccRotateSupported(Op) =
+     Op == 7 or Op == 15 or Op == 23 or Op == 31 .
+
+  op smAccRotateRegs : SM83Regs Nat -> SM83Regs .
+  eq smAccRotateRegs(Regs, Op) =
+     smAccRotateRegsGo(Regs, (Op quo 8) rem 8,
+       if (Op quo 8) rem 8 == 2 or (Op quo 8) rem 8 == 3
+       then smFlagC(smF(Regs)) else 0 fi) .
+
+  op smAccRotateRegsGo : SM83Regs Nat Nat -> SM83Regs .
+  eq smAccRotateRegsGo(Regs, Selector, Carry) =
+     smSetF(smSetA(Regs, smCbRotateValue(Selector, smA(Regs), Carry)),
+            smFlagsByte(0, 0, 0,
+              smCbRotateCarry(Selector, smA(Regs)))) .
 
   op smCbValue : SM83Regs GBStr Nat -> Nat .
   eq smCbValue(Regs, RAM, Op) = smRead8(Regs, RAM, Op rem 8) .
@@ -504,7 +558,7 @@ mod GBC-SM83-TRANSITION is
             smCbValue(Regs, RAM, Op rem 8))))
      else RAM fi .
 
-  ops smExecBase smExecCB smUnsupportedOp smIllegalOp
+  ops smExecBase smExecCB smExecImmediate smUnsupportedOp smIllegalOp
       smUnsupportedState smIllegalState : Nat -> SM83Phase [ctor] .
 
   ops smFetch smExec : -> SM83Phase [ctor] .
@@ -548,7 +602,8 @@ mod GBC-SM83-TRANSITION is
      else if smBaseSupported(Op) then smExecBase(Op)
      else if smSpecialOpcode(Op) then
        smFetchPhase(Op, smCpuRegs(CPU))
-     else smUnsupportedOp(Op) fi fi fi .
+     else if smImmediateSupported(Op) then smExecImmediate(Op)
+     else smUnsupportedOp(Op) fi fi fi fi .
 
   op smMachineValid : SM83Machine -> Bool .
   eq smMachineValid(smMachine(ROM, MBC, CPU, Phase, RAM)) =
@@ -733,6 +788,19 @@ mod GBC-SM83-TRANSITION is
                       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF)), RAM)
   [narrowing] .
 
+  rl [sm-immediate-execute] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
+       smExecImmediate(Op), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 2), SP,
+             smImmediateRegs(Regs,
+               mbc1ReadRom(ROM, MBC, smPcNext(PC, 1)), Op),
+             IME, Halted, Stopped, IE, IF), smFetch,
+       smImmediateRam(Regs, RAM, Op,
+         mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))))
+  [narrowing] .
+
   rl [sm-base-execute] :
      smMachine(ROM, MBC,
        smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF),
@@ -779,6 +847,38 @@ mod GBC-SM83-TRANSITION is
        smFetch, RAM)
   [narrowing] .
 
+  rl [sm-rlca] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(7), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smAccRotateRegs(Regs, 7),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-rrca] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(15), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smAccRotateRegs(Regs, 15),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-rla] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(23), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smAccRotateRegs(Regs, 23),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
+  rl [sm-rra] :
+     smMachine(ROM, MBC,
+       smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(31), RAM)
+  => smMachine(ROM, MBC,
+       smCpu(smPcNext(PC, 1), SP, smAccRotateRegs(Regs, 31),
+             IME, Halted, Stopped, IE, IF), smFetch, RAM)
+  [narrowing] .
+
   *** LD A,d8.
   rl [sm-ld-a-d8] :
      smMachine(ROM, MBC,
@@ -789,16 +889,14 @@ mod GBC-SM83-TRANSITION is
              IME, Halted, Stopped, IE, IF), smFetch, RAM)
   [narrowing] .
 
-  *** CP d8 updates Z while preserving the other F bits.
+  *** CP d8 performs a full 8-bit subtraction for Z/N/H/C and leaves A.
   rl [sm-cp-d8] :
      smMachine(ROM, MBC,
        smCpu(PC, SP, Regs, IME, Halted, Stopped, IE, IF), smExecOp(254), RAM)
   => smMachine(ROM, MBC,
        smCpu(smPcNext(PC, 2), SP,
-             smSetF(Regs,
-               smSetFlagZ(smF(Regs),
-                 if smA(Regs) == mbc1ReadRom(ROM, MBC, smPcNext(PC, 1))
-                 then 1 else 0 fi)),
+             smAluRegsResult(Regs, 7,
+               mbc1ReadRom(ROM, MBC, smPcNext(PC, 1)), 0),
              IME, Halted, Stopped, IE, IF), smFetch, RAM)
   [narrowing] .
 

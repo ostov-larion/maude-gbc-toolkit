@@ -140,8 +140,8 @@ tests/run-tests.sh /home/user/maude-bin/maude
 
 The functional suite currently runs 626 obligations twice: once with
 concrete breadth-first `search` and once with direct term-to-term `vu-narrow`,
-for 1,252 proof witnesses. The transition suite adds 34 `search` and 33
-`vu-narrow` bounded obligations, for 67 additional witnesses. The separate
+for 1,252 proof witnesses. The transition suite adds 38 `search` and 37
+`vu-narrow` bounded obligations, for 75 additional witnesses. The separate
 counterexample suite expects three `No solution` results. The validated full
 run has no unexpected no-solution obligations, warnings, or fatal errors. Treat
 these counts as a snapshot of the current suite, not as a universal guarantee

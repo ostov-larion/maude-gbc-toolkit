@@ -85,7 +85,7 @@ gbc-toolkit/
 └── tests/
     ├── toolkit-tests.maude  626 search + 626 vu-narrow obligations
     ├── transition-proof-tests.maude
-    │                         34 search + 33 vu-narrow obligations
+    │                         38 search + 37 vu-narrow obligations
     ├── transition-counterexample-tests.maude
     │                         3 expected no-solution checks
     ├── run-tests.sh         regression runner and warning/error checks
@@ -589,9 +589,11 @@ IME, HALT/STOP, IE/IF, фазу fetch/execute и bounded RAM/stack image.
 * MBC1 mode 0/1: raw/effective low bank, high bank, fixed/switchable ROM
   windows, external-RAM enable/banking и адресные read/write helpers;
 * abstract interrupt priority/vector/stack dispatch;
-* generic base `INC`/`DEC` 8-bit forms, `LD r,r'` (`0x40–0x7F`, кроме
-  `HALT`) и ALU groups `ADD/ADC/SUB/SBC/AND/XOR/OR/CP` (`0x80–0xBF`);
-* CB rotate/shift, `BIT`, `RES`, `SET`, включая `(HL)` helpers;
+* generic base `INC`/`DEC` 8-bit forms, immediate `LD r,d8` and immediate
+  ALU groups, `LD r,r'` (`0x40–0x7F`, кроме `HALT`) и register ALU groups
+  `ADD/ADC/SUB/SBC/AND/XOR/OR/CP` (`0x80–0xBF`);
+* accumulator `RLCA`/`RRCA`/`RLA`/`RRA`, plus CB rotate/shift, `BIT`, `RES`,
+  `SET`, включая `(HL)` helpers;
 * selected dedicated rules: `NOP`, `STOP`, `JR`, `LD A,d8`, `CP d8`, `JP`,
   `CALL`, `RET`, `RETI`, `JP (HL)`, `EI`, `DI`, `HALT`, `LD (a16),A`;
 * explicit `unsupported` and `illegal` phase states instead of silently
@@ -865,8 +867,8 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
 
 * `tests/toolkit-tests.maude` содержит 626 `search` и 626 `vu-narrow`
   obligations — всего 1252 proof witnesses. `tests/transition-proof-tests.maude`
-  содержит 34 `search` и 33 `vu-narrow` bounded transition obligations —
-  всего 67 witnesses. Counterexample suite содержит 3 ожидаемых `No solution`.
+  содержит 38 `search` и 37 `vu-narrow` bounded transition obligations —
+  всего 75 witnesses. Counterexample suite содержит 3 ожидаемых `No solution`.
   В последней полной проверке warnings и fatal errors — 0.
 * Базовые, банковые, текстовые, patch, graphics, music, font, SM83/CFG и
   transition modules загружаются в проверенном workflow; transition layer

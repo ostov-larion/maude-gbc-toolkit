@@ -31,7 +31,7 @@ The current regression snapshot is:
 | Suite | Result |
 |---|---:|
 | `tests/toolkit-tests.maude` | 626 `search` + 626 `vu-narrow` = 1,252 proof witnesses |
-| `tests/transition-proof-tests.maude` | 34 `search` + 33 `vu-narrow` = 67 proof witnesses |
+| `tests/transition-proof-tests.maude` | 38 `search` + 37 `vu-narrow` = 75 proof witnesses |
 | `tests/transition-counterexample-tests.maude` | 3 expected `No solution` results |
 
 The transition suite covers ground paths and symbolic projections for MBC1
@@ -90,6 +90,9 @@ The current generic base rule covers:
 
 - `0x04/0x05`-style `INC`/`DEC` register and `(HL)` forms, with Z/N/H and
   carry preservation;
+- immediate `LD r,d8` forms and immediate `ADD`/`ADC`/`SUB`/`SBC`/`AND`/`XOR`/`OR`
+  groups;
+- accumulator `RLCA`, `RRCA`, `RLA`, and `RRA` with their Z=0 flag behavior;
 - `0x40–0x7F` `LD r,r'`, except `HALT` (`0x76`);
 - `0x80–0xBF` `ADD`, `ADC`, `SUB`, `SBC`, `AND`, `XOR`, `OR`, and `CP` register/
   `(HL)` groups;
@@ -102,9 +105,10 @@ The CB rule covers all second-byte group shapes through common helpers:
 - `BIT` flag behavior;
 - `RES` and `SET` register and `(HL)` effects.
 
-The current proof fixtures exercise a CB rotate, CB `BIT`, base `LD`, an ALU
-operation, `INC`, `DEC`, and `RETI`. The PC model advances by one byte for a
-base operation and by two bytes for a CB operation; this is not a timing model.
+The current proof fixtures exercise a CB rotate, CB `BIT`, base and immediate
+`LD`, register and immediate ALU operations, `INC`, `DEC`, accumulator rotates,
+and `RETI`. The PC model advances by one byte for a base operation and by two
+bytes for an immediate or CB operation; this is not a timing model.
 
 ### Dedicated and classified opcodes
 
