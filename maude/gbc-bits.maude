@@ -1,0 +1,134 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-bits.maude
+***
+***  Битовые операции, CRC32 (ISO 3309 / zlib), le/be-чтение чисел.
+***  Нужны для патчей UPS/BPS (контрольные суммы) и для графики.
+***
+***  CRC32 реализован «по битам» (без таблиц): для 4-байтового состояния
+***  xor32 раскладывается по байтам и ксорится через xor8.
+***
+******************************************************************************
+
+load gbc-core.maude .
+
+fmod GBC-BITS is
+  protecting GBC-CORE .
+
+  vars A B C N K Shift : Nat .
+  var  S R : GBStr .
+
+  *** ------------------------------------------------------------------
+  *** Побитовые операции над Nat
+  *** ------------------------------------------------------------------
+  op xorPair : Nat Nat -> Nat .
+  op xor8 : Nat Nat -> Nat .
+  eq xor8(A, B) = ((A rem 2) + (B rem 2)) rem 2 + 2 * xorPair(A quo 2, B quo 2) .
+  eq xorPair(A, B) = if A == 0 and B == 0 then 0 else xor8(A, B) fi .
+
+  op xor32 : Nat Nat -> Nat .                         *** побайтовый xor
+  eq xor32(A, B) =
+     xor8(A rem 256, B rem 256)
+     + 256 * xor8((A quo 256) rem 256, (B quo 256) rem 256)
+     + 65536 * xor8((A quo 65536) rem 256, (B quo 65536) rem 256)
+     + 16777216 * xor8((A quo 16777216) rem 256, (B quo 16777216) rem 256) .
+
+  *** Бит i числа N (i=0 -- младший).
+  op bitAt : Nat Nat -> Nat .
+  eq bitAt(N, K) = if N == 0 then 0 else (N quo pow2b(K)) rem 2 fi .
+
+  op pow2b : Nat -> Nat .
+  eq pow2b(0) = 1 .
+  eq pow2b(s(N)) = 2 * pow2b(N) .
+
+  *** Группа битов: bits(N, lo, count) -- count бит, начиная с lo.
+  op bits : Nat Nat Nat -> Nat .
+  eq bits(N, K, Shift) = (N quo pow2b(K)) rem pow2b(Shift) .
+
+  *** ------------------------------------------------------------------
+  *** CRC32
+  *** ------------------------------------------------------------------
+  op crcBit : Nat -> Nat .
+  eq crcBit(N) =
+     if (N rem 2) == 1 then xor32(N quo 2, 3988292384)
+     else N quo 2 fi .
+
+  op crc8 : Nat -> Nat .                              *** 8 шагов = 1 байт
+  eq crc8(N) = crcBit(crcBit(crcBit(crcBit(crcBit(crcBit(crcBit(crcBit(N)))))))) .
+
+  op crcStep : Nat Nat -> Nat .                       *** (state, byte)
+  eq crcStep(C, B) = crc8(xor32(C, B rem 256)) .
+
+  *** Состояние CRC32 после обработки строки (без финального xor).
+  op crc32Walk : GBStr Nat -> Nat .
+  eq crc32Walk(eps, N) = N .
+  eq crc32Walk(p(K) ∙ S, N) = crc32Walk(S, crcStep(N, K)) .
+
+  op crc32Raw : GBStr -> Nat .                        *** без финального xor
+  eq crc32Raw(S) = crc32Walk(S, 4294967295) .
+
+  op crc32 : GBStr -> Nat .                           *** обычный CRC32 (zlib)
+  eq crc32(S) = xor32(crc32Raw(S), 4294967295) .
+
+  *** Продолжить CRC32 от готового значения (для потоковой обработки).
+  op crc32Cont : Nat GBStr -> Nat .
+  eq crc32Cont(C, S) = xor32(crc32Walk(S, xor32(C, 4294967295)), 4294967295) .
+
+  op crc32Hex : GBStr -> String .
+  eq crc32Hex(S) = hex8(crc32(S)) .
+
+  *** ------------------------------------------------------------------
+  *** Числа в байтах: little-endian / big-endian
+  *** ------------------------------------------------------------------
+  op rdLE16 : GBStr Nat -> Nat .
+  eq rdLE16(S, N) = at(S, N) + 256 * at(S, N + 1) .
+
+  op rdLE32 : GBStr Nat -> Nat .
+  eq rdLE32(S, N) = at(S, N) + 256 * at(S, N + 1)
+                  + 65536 * at(S, N + 2) + 16777216 * at(S, N + 3) .
+
+  op rdBE16 : GBStr Nat -> Nat .
+  eq rdBE16(S, N) = 256 * at(S, N) + at(S, N + 1) .
+
+  op rdBE32 : GBStr Nat -> Nat .
+  eq rdBE32(S, N) = 16777216 * at(S, N) + 65536 * at(S, N + 1)
+                  + 256 * at(S, N + 2) + at(S, N + 3) .
+
+  op le16 : Nat -> GBStr .
+  eq le16(N) = p(N rem 256) ∙ p((N quo 256) rem 256) .
+
+  op le32 : Nat -> GBStr .
+  eq le32(N) = p(N rem 256) ∙ p((N quo 256) rem 256)
+             ∙ p((N quo 65536) rem 256) ∙ p((N quo 16777216) rem 256) .
+
+  op be16 : Nat -> GBStr .
+  eq be16(N) = p((N quo 256) rem 256) ∙ p(N rem 256) .
+
+  op be32 : Nat -> GBStr .
+  eq be32(N) = p((N quo 16777216) rem 256) ∙ p((N quo 65536) rem 256)
+             ∙ p((N quo 256) rem 256) ∙ p(N rem 256) .
+
+  *** ------------------------------------------------------------------
+  *** Дополнение нулями до длины
+  *** ------------------------------------------------------------------
+  op padTo : GBStr Nat -> GBStr .
+  eq padTo(S, N) = if gbLen(S) >= N then S else S ∙ zeros(sd(N, gbLen(S))) fi .
+
+  *** ------------------------------------------------------------------
+  *** Сравнение строк по байтам (для сортировок).
+  ***   cmpStr(a, b): -1, 0, 1.
+  *** ------------------------------------------------------------------
+  op cmpByte : Nat Nat -> Int .
+  eq cmpByte(A, B) = if A < B then -1 else if A == B then 0 else 1 fi fi .
+
+  op cmpStrAux : GBStr GBStr -> Int .
+  eq cmpStrAux(eps, eps) = 0 .
+  eq cmpStrAux(eps, R) = -1 .
+  eq cmpStrAux(S, eps) = 1 .
+  eq cmpStrAux(p(K) ∙ S, p(N) ∙ R) =
+     if K == N then cmpStrAux(S, R) else cmpByte(K, N) fi .
+
+  op cmpStr : GBStr GBStr -> Int .
+  eq cmpStr(S, R) = cmpStrAux(S, R) .
+
+endfm
