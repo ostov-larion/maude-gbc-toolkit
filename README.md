@@ -876,9 +876,18 @@ reduce traceCfgStringsFontTbl(rom, entries, 512, dptrBankLE(1, 2),
 
 Для строгих фиксированных записей доступен `dFixedRecord`: он возвращает
 `dfixedOk` с raw-байтами и decoded text либо `dfixedBad` с причиной
-`invalid-length`/`truncated`. Для диагностики указателей добавлены
-`daddrFromFile`, `daddrFromCpu`, `daddrFromPtr` и `traceCodeAddressTsv`;
-результат сохраняет физическое смещение, CPU-адрес и банк отдельно.
+`invalid-length`/`truncated`. Записи с header/font selector описываются через
+`dPrefixed(prefix, bodyFormat)`: prefix входит в raw length, но не в decoded
+text. `dRecordAt(rom, start, stop, ...)` строго проверяет запись внутри
+полуинтервала `[start, stop)` и не читает terminator за его границей.
+
+Для таблиц с несколькими указателями в fixed-size группах добавлены
+`dumpPointersStrided` и `tracePointerTableStringsStrided`: явно задаются
+`firstGroup`, `groupCount`, `slot` и `stride`. Схема указателя может быть
+absolute, base-relative, bank-relative или split; исходный адрес pointer field
+и физический/CPU/bank адрес target сохраняются отдельно. Для диагностики
+указателей также доступны `daddrFromFile`, `daddrFromCpu`, `daddrFromPtr` и
+`traceCodeAddressTsv`.
 
 Это bounded candidate tracing, а не полный register dataflow или доказательство
 каждой строки. Для реального дампа нужны ROM, BDF, `.tbl`, области шрифта и
@@ -915,11 +924,11 @@ fixtures используют небольшой BDF, заданный inline в
   (в `.tbl` это многобайтовые ключи).
 
 Это ограничение актуально для `gbc-text`/`gbc-romtext`, а не для
-`gbc-font`. Планируемое расширение — модель «терминатор = список
-байтовых последовательностей + предел длины» и отдельный дампер строк
-по региону ROM. Текущее поведение зафиксировано в шапке
-`gbc-romtext.maude` и в этом разделе, чтобы не создавать ложного
-впечатления универсальности.
+`gbc-font`. Для `gbc-dump` модель «терминатор = список байтовых
+последовательностей + предел длины» уже реализована; старое
+`gbc-text`/`gbc-romtext` по-прежнему ограничено одним байтом. Текущее
+поведение зафиксировано в шапке `gbc-romtext.maude` и в этом разделе, чтобы
+не создавать ложного впечатления универсальности.
 
 ---
 
