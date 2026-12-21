@@ -114,6 +114,7 @@ gbc-toolkit/
 │   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
 │   ├── gbc-font-scan.maude  BDF-guided classifier and font-region search
 │   ├── gbc-string-scan.maude bounded font-guided string discovery and strings.tsv
+│   ├── gbc-image-text.maude  bounded GBImage candidate windows and linear scan
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
 │   ├── gbc-rom-image.maude  compact hex/binary ROM image source
@@ -880,6 +881,28 @@ reduce traceCfgStringsFontTbl(rom, entries, 512, dptrBankLE(1, 2),
 `dPrefixed(prefix, bodyFormat)`: prefix входит в raw length, но не в decoded
 text. `dRecordAt(rom, start, stop, ...)` строго проверяет запись внутри
 полуинтервала `[start, stop)` и не читает terminator за его границей.
+
+Для линейного поиска кандидатов без materialization всего ROM в виде `GBStr`
+добавлен `gbc-image-text.maude`. Он принимает компактный `GBImage`, полуинтервал
+`[start, start + limit)`, budget окна `maxBytes`, hard budget итераций scan
+`maxSteps` (candidate offsets) и hard budget выведенных строк `maxRows`. Перед чтением окна проверяется literal anchor из `.tbl`; для
+`dPrefixed` anchor начинается после prefix, но strict completeness включает header.
+Все game-specific assumptions по-прежнему задаются `DProfile`, `FontCodeList`
+и `FontRegionList`:
+
+```maude
+load gbc-image-text.maude .
+reduce gbImageScan(image, 0x8000, 0x4000, 256, 4096,
+  profile, codes, regions, false, 128) .
+reduce gbImageRecordAt(image, 0x8000, 0x4000, candidateAddress, 256,
+  profileTable(profile), profileFormat(profile), dtransNil) .
+```
+
+Пустые skipped steps не расходуют `maxRows`; `maxSteps` отдельно ограничивает
+число итераций scan. Нулевой budget возвращает только TSV header. `gbImageRecordAt` отделяет `incomplete`, `empty-region` и
+`invalid-format`. Linear anchored scan всё равно может находить graphic или
+code-подобные sequences, поэтому результат остаётся candidate list, не
+validated extraction.
 
 Для таблиц с несколькими указателями в fixed-size группах добавлены
 `dumpPointersStrided` и `tracePointerTableStringsStrided`: явно задаются

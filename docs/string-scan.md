@@ -4,6 +4,8 @@
 `gbc-font-scan.maude` and `gbc-dump.maude`. It turns explicit code/data
 references into candidate string rows and serializes them with the existing
 `strings.tsv` conventions. It does not require a Python or Bash driver.
+`maude/gbc-image-text.maude` adds candidate discovery over a compact
+`GBImage`, using bounded per-candidate windows instead of a whole-ROM `GBStr`.
 
 ## What it does
 
@@ -73,6 +75,43 @@ pointer schemes.
 For diagnostics, `traceCode` returns `TextRefList`, and `textRefListTsv` prints
 source offset, pointer-field offset, resolved target (or `INVALID`), and operand
 kind. This diagnostic format is separate from `strings.tsv`.
+
+### Bounded compact-image discovery
+
+`gbc-image-text.maude` complements pointer tracing when a linear data region has
+not yet been identified by a code reference. It accepts an image rather than a
+whole-ROM `GBStr` and bounds both each candidate read and the number of emitted
+rows:
+
+```maude
+reduce gbImageScan(image, start, limit, maxBytes, maxSteps,
+                   profile, codes, regions, includeTranslation, maxRows) .
+```
+
+The half-open scan range is `[start, start + limit)`, intersected with the
+actual image. `maxBytes` is the maximum window size for every candidate;
+`maxSteps` counts scanner iterations (candidate offsets), and `maxRows` counts
+emitted candidates, not skipped bytes. A zero byte, step, or row budget returns
+only the TSV header. Empty font codes or an empty font-region list also return the header
+without decoding candidates. The scan uses a literal
+table token as an anchor before constructing a window. For `dPrefixed`, the
+anchor starts after the declared prefix, but strict completeness still includes
+that prefix. The existing profile, font codes, and font regions supply all game
+assumptions; this module has no Lufia-specific bytes or constants.
+
+`gbImageRecordAt(image, start, limit, address, maxBytes, table, format,
+translations)` is the strict counterpart for a known candidate address. It
+returns `dfixedOk` only when the complete record fits in both the window and
+the scan range; otherwise it returns `dfixedBad` with `invalid-format`,
+`empty-region`, or `incomplete`. `gbImageWindow` and `gbImageRowTsv` expose the
+bounded-window and single-candidate operations for focused diagnostics.
+
+Discovery is intentionally noisier than pointer tracing: an anchored linear
+scan can find graphics or data that merely resemble text. Candidates must still
+be checked with disassembly or an emulator before extraction. The step budget is
+important for exploratory whole-image scans: it limits work even when there are
+no candidates. Unknown bytes remain `<hh>` rather than being silently assigned
+characters.
 
 ### Strict fixed records
 
@@ -233,7 +272,9 @@ and table pointers, custom `.tbl` byte mappings, CFG input, font-region
 rejection, unknown-byte preservation and unknown-only rejection, missing
 terminators, exact TSV output, strict fixed-record completeness, prefixed
 headers, bounded regions, absolute/bank-relative strided pointer tables, and
-physical/CPU/bank provenance:
+physical/CPU/bank provenance, compact-image windows, strict image-region
+bounds, emitted-row and step budgets, unknown-byte preservation, prefixed-record
+anchoring, and multi-byte table anchors:
 
 ```sh
 cd tests

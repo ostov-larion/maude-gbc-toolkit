@@ -5,6 +5,7 @@
 load ../maude/gbc-rom-report.maude .
 load ../maude/gbc-font-scan.maude .
 load ../maude/gbc-string-scan.maude .
+load ../maude/gbc-image-text.maude .
 
 mod ROM-IMAGE-PROOF is
   including GBC-ROM-REPORT .
@@ -592,3 +593,151 @@ search [1,1] in STRING-SCAN-TEST : goal(multiTermChecks) =>* proved .
 vu-narrow [1,1] in STRING-SCAN-TEST : goal(multiTermChecks) =>* proved .
 search [1,1] in STRING-SCAN-TEST : goal(stridedChecks) =>* proved .
 vu-narrow [1,1] in STRING-SCAN-TEST : goal(stridedChecks) =>* proved .
+
+*** ------------------------------------------------------------------
+*** Compact-image bounded discovery and strict window regressions.
+*** ------------------------------------------------------------------
+mod IMAGE-TEXT-SCAN-TEST is
+  including GBC-IMAGE-TEXT .
+
+  sort ProofState .
+  op goal : Bool -> ProofState [ctor] .
+  op proved : -> ProofState [ctor] .
+  rl [goal-true] : goal(true) => proved [narrowing] .
+
+  op image : -> GBImage .
+  eq image = gbImageFromHex(
+    "aa bb 80 81 00 81 80 00 80 82 00 82 83 00 ff 80 81 00 ff ff") .
+  op table : -> DTable .
+  eq table = dtableFrom(parseTbl("80=A\n81=B\n")) .
+  op format : -> DFormat .
+  eq format = dTerminated(dterm(p(0), dtermNil), 16) .
+  op profile : -> DProfile .
+  eq profile = dprofile("test", table, format, dtransNil) .
+  op codes : -> FontCodeList .
+  eq codes = fcCons(65, fcCons(66, fcCons(32, fcNil))) .
+  op regions : -> FontRegionList .
+  eq regions = fsRegionCons(fsRegion(18, 1, 100), fsRegionNil) .
+  op headerOnly : -> String .
+  eq headerOnly = tsvHeader(false) .
+  op firstRow : -> String .
+  eq firstRow =
+     "0x00000002" + char(9) + "3" + char(9) + "AB" + char(10) .
+  op expectedScan : -> String .
+  eq expectedScan =
+     headerOnly +
+     firstRow +
+     "0x00000005" + char(9) + "3" + char(9) + "BA" + char(10) +
+     "0x00000008" + char(9) + "3" + char(9) + "A<82>" + char(10) +
+     "0x0000000f" + char(9) + "3" + char(9) + "AB" + char(10) .
+
+  op windowChecks : -> Bool .
+  eq windowChecks =
+     gbImageWindow(image, 0, 18, 2, 2) == parseHex("80 81")
+     and gbImageWindow(image, 0, 4, 2, 16) == parseHex("80 81")
+     and gbImageRegionEnd(image, 1, 2) == 3
+     and gbImageWindow(image, 2, 4, 0, 16) == eps
+     and gbImageWindow(image, 0, 4, 4, 16) == eps
+     and gbImageRecordAt(image, 0, 18, 2, 16, table, format, dtransNil)
+         == dfixedOk(2, 3, parseHex("80 81 00"), "AB", "")
+     and gbImageRecordAt(image, 0, 4, 2, 16, table, format, dtransNil)
+         == dfixedBad(2, "incomplete")
+     and gbImageRecordAt(image, 0, 18, 2, 2, table, format, dtransNil)
+         == dfixedBad(2, "incomplete")
+     and gbImageRowTsv(image, 0, 18, 2, 16, profile, codes, regions, false)
+         == firstRow .
+
+  op scanChecks : -> Bool .
+  eq scanChecks =
+     gbImageScan(image, 0, 18, 16, 1000, profile, codes, regions, false, 10)
+         == expectedScan
+     and gbImageScan(image, 0, 18, 16, 1000, profile, codes, regions, false, 1)
+         == headerOnly + firstRow
+     and gbImageScan(image, 0, 18, 16, 1000, profile, codes, regions, false, 0)
+         == headerOnly
+     and gbImageScan(image, 0, 18, 16, 0, profile, codes, regions, false, 10)
+         == headerOnly
+     and gbImageScan(image, 0, 18, 16, 2, profile, codes, regions, false, 10)
+         == headerOnly
+     and gbImageScan(image, 0, 18, 16, 3, profile, codes, regions, false, 10)
+         == headerOnly + firstRow
+     and gbImageScan(image, 0, 18, 0, 1000, profile, codes, regions, false, 10)
+         == headerOnly
+     and gbImageScan(image, 0, 0, 16, 1000, profile, codes, regions, false, 10)
+         == headerOnly
+     and gbImageScan(image, 0, 18, 16, 1000, profile, codes, fsRegionNil,
+                     false, 10) == headerOnly
+     and gbImageScan(image, 0, 18, 16, 1000, profile, fcNil, regions,
+                     false, 10) == headerOnly .
+
+  op unterminatedImage : -> GBImage .
+  eq unterminatedImage = gbImageFromHex("80 81") .
+  op rejectionChecks : -> Bool .
+  eq rejectionChecks =
+     gbImageRowTsv(image, 0, 18, 11, 16, profile, codes, regions, false)
+         == ""
+     and gbImageRowTsv(image, 0, 18, 15, 16, profile, codes,
+          fsRegionCons(fsRegion(15, 1, 100), fsRegionNil), false) == ""
+     and gbImageRecordAt(image, 0, 18, 18, 16, table, format, dtransNil)
+         == dfixedBad(18, "empty-region")
+     and gbImageRecordAt(image, 0, 18, 2, 16, table, dFixed(0), dtransNil)
+         == dfixedBad(2, "invalid-format")
+     and gbImageRecordAt(unterminatedImage, 0, 2, 0, 16, table, format,
+                         dtransNil) == dfixedBad(0, "incomplete")
+     and gbImageScan(unterminatedImage, 0, 2, 16, 1000, profile, codes,
+                     regions, false, 10) == headerOnly .
+
+  op prefixImage : -> GBImage .
+  eq prefixImage = gbImageFromHex("05 aa 80 81 00 42 42") .
+  op prefixFormat : -> DFormat .
+  eq prefixFormat = dPrefixed(2, format) .
+  op prefixProfile : -> DProfile .
+  eq prefixProfile = dprofile("prefix", table, prefixFormat, dtransNil) .
+  op prefixRow : -> String .
+  eq prefixRow =
+     "0x00000000" + char(9) + "5" + char(9) + "AB" + char(10) .
+  op prefixChecks : -> Bool .
+  eq prefixChecks =
+     gbImageRecordAt(prefixImage, 0, 7, 0, 7, table, prefixFormat, dtransNil)
+         == dfixedOk(0, 5, parseHex("05 aa 80 81 00"), "AB", "")
+     and gbImageRowTsv(prefixImage, 0, 7, 0, 7, prefixProfile, codes,
+                       regions, false) == prefixRow
+     and gbImageScan(prefixImage, 0, 7, 7, 1000, prefixProfile, codes,
+                     regions, false, 10) == headerOnly + prefixRow
+     and gbImageRecordAt(prefixImage, 0, 4, 0, 7, table, prefixFormat,
+                         dtransNil) == dfixedBad(0, "incomplete")
+     and gbImageScan(prefixImage, 0, 1, 7, 1000, prefixProfile, codes,
+                     regions, false, 10) == headerOnly
+     and gbImageAnchorByteFormat(prefixImage, gbImageTableMask(table), 0, 2,
+          dPrefixed(100, format)) == false .
+
+  op multiImage : -> GBImage .
+  eq multiImage = gbImageFromHex("80 81 00") .
+  op multiTable : -> DTable .
+  eq multiTable = dt(parseHex("80 81"), "AB") dcat dtnil .
+  op multiProfile : -> DProfile .
+  eq multiProfile = dprofile("multi", multiTable, format, dtransNil) .
+  op multiRow : -> String .
+  eq multiRow =
+     "0x00000000" + char(9) + "3" + char(9) + "AB" + char(10) .
+  op multiChecks : -> Bool .
+  eq multiChecks =
+     gbImageScan(multiImage, 0, 3, 16, 100, multiProfile, codes, regions,
+                 false, 10) == headerOnly + multiRow
+     and gbImageAnchorByteFormat(multiImage, gbImageTableMask(multiTable),
+          0, 3, dFixed(2)) == true
+     and gbImageAnchorByteFormat(multiImage, gbImageTableMask(multiTable),
+          1, 3, dFixed(2)) == false .
+
+endm
+
+search [1,1] in IMAGE-TEXT-SCAN-TEST : goal(windowChecks) =>* proved .
+vu-narrow [1,1] in IMAGE-TEXT-SCAN-TEST : goal(windowChecks) =>* proved .
+search [1,1] in IMAGE-TEXT-SCAN-TEST : goal(scanChecks) =>* proved .
+vu-narrow [1,1] in IMAGE-TEXT-SCAN-TEST : goal(scanChecks) =>* proved .
+search [1,1] in IMAGE-TEXT-SCAN-TEST : goal(rejectionChecks) =>* proved .
+vu-narrow [1,1] in IMAGE-TEXT-SCAN-TEST : goal(rejectionChecks) =>* proved .
+search [1,1] in IMAGE-TEXT-SCAN-TEST : goal(prefixChecks) =>* proved .
+vu-narrow [1,1] in IMAGE-TEXT-SCAN-TEST : goal(prefixChecks) =>* proved .
+search [1,1] in IMAGE-TEXT-SCAN-TEST : goal(multiChecks) =>* proved .
+vu-narrow [1,1] in IMAGE-TEXT-SCAN-TEST : goal(multiChecks) =>* proved .
