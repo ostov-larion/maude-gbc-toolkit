@@ -1,0 +1,454 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-string-scan.maude
+***
+***  Bounded, font-guided string discovery and strings.tsv generation.
+***
+***  This module deliberately implements direct data references, not a complete
+***  CPU dataflow analysis.  It inspects SM83 instructions that already occur in
+***  a bounded SM83Code value.  For d16 operands, and for a16 operands belonging
+***  to fall-through instructions, it tries the caller-supplied DPointer
+***  scheme.  A separate pointer-table API covers explicit pointer arrays,
+***  including split bank/address pointers.
+***
+***  Candidate strings are read with gbc-dump's DProfile.  Literal table entries
+***  provide heuristic evidence through their decoded text and the BDF character
+***  codes.  This is important for games whose .tbl byte values are not ASCII.
+***  Control tokens and unknown bytes retain gbc-dump's existing rendering.  The
+***  BDF alphabet is supplemented by matches inside the supplied font regions.
+***
+***  Font regions are evidence, not proof.  A candidate must have an explicit
+***  pointer source, a complete profile record, font evidence, and a record
+***  outside every known font region.  Strings without an actual terminator are
+***  not emitted as rows.  The output uses gbc-dump's tsvHeader and
+***  drowTsv unchanged: address, length, text [, translation].
+***
+***  This is a bounded candidate tracer, not proof that every string in a game
+***  has been found or that arbitrary immediate constants are pointers.
+***
+******************************************************************************
+
+load gbc-dump.maude .
+load gbc-cfg.maude .
+load gbc-font-scan.maude .
+
+fmod GBC-STRING-SCAN is
+  protecting GBC-DUMP .
+  protecting GBC-CFG .
+  protecting GBC-FONT-SCAN .
+
+  *** Decoded character codes, separate from FontMatchList.  The BDF encoding
+  *** is compared with dText(tableEntry), not with the game's raw byte value.
+  sort FontCodeList .
+  op fcNil : -> FontCodeList [ctor] .
+  op fcCons : Nat FontCodeList -> FontCodeList [ctor] .
+
+  *** A direct reference retains instruction, pointer-field, resolution, and
+  *** operand-kind provenance.  The pointer field is a physical file offset.
+  sort TextRef .
+  op textRef : Nat Nat DPtrResult String -> TextRef [ctor] .
+  sort TextRefList .
+  op textRefNil : -> TextRefList [ctor] .
+  op textRefCons : TextRef TextRefList -> TextRefList [ctor] .
+
+  *** Optional rows are used while filtering references.  Public rows use the
+  *** existing DumpRow representation from gbc-dump.
+  sort StringRowOption .
+  op srNone : -> StringRowOption [ctor] .
+  op srSome : DumpRow -> StringRowOption [ctor] .
+  sort StringRowList .
+  op srNil : -> StringRowList [ctor] .
+  op srCons : DumpRow StringRowList -> StringRowList [ctor] .
+
+  var ROM Bytes S : GBStr .
+  var Text Kind Bdf Tbl : String .
+  var Code RestCode : SM83Code .
+  var Instr : SM83Instr .
+  var Spec : SM83Spec .
+  var Scheme : DPointer .
+  var Profile : DProfile .
+  var DT : DTable .
+  var Fmt : DFormat .
+  var Trans : DTranslation .
+  var Matches FontRefs : FontMatchList .
+  var Match : FontMatch .
+  var Region : FontRegion .
+  var Regions RestRegions : FontRegionList .
+  var C : Char .
+  var Codes RestCodes : FontCodeList .
+  var Refs RestRefs : TextRefList .
+  var Ref : TextRef .
+  var Row : DumpRow .
+  var Rows : StringRowList .
+  var Result : DPtrResult .
+  var G : Glyph .
+  var RestSet : GSet .
+  var Tok : DToken .
+  var Terms : DTerms .
+  var Seen Include : Bool .
+  var Entries : SM83Entries .
+  vars File Cpu Bank Ptr Source Target Offset Count N : Nat .
+  vars CodeValue Score Limit Start Tiles Sum : Nat .
+
+  *** ------------------------------------------------------------------
+  *** Font evidence and decoded character alphabet
+  *** ------------------------------------------------------------------
+  op bdfCodes : GSet -> FontCodeList .
+  eq bdfCodes(gsnil) = fcNil .
+  eq bdfCodes(gscons(CodeValue, G, RestSet)) =
+     fcCons(CodeValue, bdfCodes(RestSet)) .
+
+  op fontOffsetInRegions : FontRegionList Nat -> Bool .
+  eq fontOffsetInRegions(fsRegionNil, Offset) = false .
+  eq fontOffsetInRegions(
+        fsRegionCons(fsRegion(Start, Tiles, Sum), RestRegions), Offset) =
+     if Offset >= Start then
+       if Offset < Start + Tiles * 16 then true
+       else fontOffsetInRegions(RestRegions, Offset) fi
+     else fontOffsetInRegions(RestRegions, Offset) fi .
+
+  op fontRegionEvidenceValid : FontRegionList -> Bool .
+  eq fontRegionEvidenceValid(fsRegionNil) = false .
+  eq fontRegionEvidenceValid(fsRegionCons(Region, RestRegions)) = true .
+
+  *** Do not dump the font tiles themselves as text.  An empty region list
+  *** disables the font-guided public entry points rather than making an
+  *** unguided claim about the ROM.
+  op fontTargetAllowed : FontRegionList Nat -> Bool .
+  eq fontTargetAllowed(Regions, Target) =
+     if fontRegionEvidenceValid(Regions) == false then false
+     else if fontOffsetInRegions(Regions, Target) then false
+     else true fi fi .
+
+  *** Check the complete encoded record, not only its first byte.  The length
+  *** is bounded by the profile; an invalid record is rejected before this
+  *** helper is used to emit a row.
+  op fontRangeAllowed : FontRegionList Nat Nat -> Bool .
+  eq fontRangeAllowed(Regions, Target, 0) =
+     fontRegionEvidenceValid(Regions) .
+  eq fontRangeAllowed(Regions, Target, s(N)) =
+     if fontTargetAllowed(Regions, Target) then
+       fontRangeAllowed(Regions, Target + 1, N)
+     else false fi .
+
+  op fontRegionMatches : FontRegionList FontMatchList -> FontMatchList .
+  eq fontRegionMatches(Regions, fsMatchNil) = fsMatchNil .
+  eq fontRegionMatches(Regions, fsMatchCons(Match, FontRefs)) =
+     if fontOffsetInRegions(Regions, fsMatchOffset(Match)) then
+       fsMatchCons(Match, fontRegionMatches(Regions, FontRefs))
+     else fontRegionMatches(Regions, FontRefs) fi .
+
+  op fontMatchCodes : FontMatchList -> FontCodeList .
+  eq fontMatchCodes(fsMatchNil) = fcNil .
+  eq fontMatchCodes(fsMatchCons(fsMatch(Offset, fsClass(CodeValue, Score)),
+                                FontRefs)) =
+     fcCons(CodeValue, fontMatchCodes(FontRefs)) .
+  eq fontMatchCodes(fsMatchCons(fsMatch(Offset, fsNoClass), FontRefs)) =
+     fontMatchCodes(FontRefs) .
+
+  op fontCodeCat : FontCodeList FontCodeList -> FontCodeList .
+  eq fontCodeCat(fcNil, Codes) = Codes .
+  eq fontCodeCat(fcCons(N, RestCodes), Codes) =
+     fcCons(N, fontCodeCat(RestCodes, Codes)) .
+
+  op fontCharHas : Char FontCodeList -> Bool .
+  eq fontCharHas(C, fcNil) = false .
+  ceq fontCharHas(C, fcCons(N, RestCodes)) = true if char(N) == C .
+  eq fontCharHas(C, fcCons(N, RestCodes)) =
+     fontCharHas(C, RestCodes) [owise] .
+
+  *** Font evidence is heuristic: at least one decoded literal character must
+  *** have a BDF code.  Other characters and unknown bytes remain decodable by
+  *** gbc-dump instead of being silently discarded.
+  op fontTextEvidence : String FontCodeList -> Bool .
+  eq fontTextEvidence("", Codes) = false .
+  eq fontTextEvidence(Text, Codes) =
+     if fontCharHas(substr(Text, 0, 1), Codes) then true
+     else if length(Text) == 1 then false
+     else fontTextEvidence(substr(Text, 1, length(Text)), Codes) fi fi .
+
+  op fontTokenEvidence : DToken FontCodeList -> Bool .
+  eq fontTokenEvidence(Tok, Codes) =
+     if dIsControl(Tok) then false
+     else fontTextEvidence(dText(Tok), Codes) fi .
+
+  op fontSeenToken : DToken FontCodeList Bool -> Bool .
+  eq fontSeenToken(Tok, Codes, Seen) =
+     if fontTokenEvidence(Tok, Codes) then true else Seen fi .
+
+  *** The region-filtered matches add classifier evidence.  The complete BDF
+  *** alphabet remains available because a nearest-neighbor miss is not proof
+  *** that a glyph is absent from the game's rendering format.
+  op fontAllowedCodes : String FontMatchList FontRegionList -> FontCodeList .
+  eq fontAllowedCodes(Bdf, Matches, Regions) =
+     fontCodeCat(bdfCodes(bdfParse(Bdf)),
+                 fontMatchCodes(fontRegionMatches(Regions, Matches))) .
+
+  *** ------------------------------------------------------------------
+  *** Reference provenance and optional diagnostics
+  *** ------------------------------------------------------------------
+  op textRefSource : TextRef -> Nat .
+  eq textRefSource(textRef(Source, Ptr, Result, Kind)) = Source .
+
+  op textRefPointer : TextRef -> Nat .
+  eq textRefPointer(textRef(Source, Ptr, Result, Kind)) = Ptr .
+
+  op textRefResult : TextRef -> DPtrResult .
+  eq textRefResult(textRef(Source, Ptr, Result, Kind)) = Result .
+
+  op textRefKind : TextRef -> String .
+  eq textRefKind(textRef(Source, Ptr, Result, Kind)) = Kind .
+
+  op textRefTsv : TextRef -> String .
+  eq textRefTsv(textRef(Source, Ptr, dptrOk(Target), Kind)) =
+     "0x" + hex8(Source) + char(9) + "0x" + hex8(Ptr) + char(9)
+     + "0x" + hex8(Target) + char(9) + Kind + "\n" .
+  eq textRefTsv(textRef(Source, Ptr, dptrBad, Kind)) =
+     "0x" + hex8(Source) + char(9) + "0x" + hex8(Ptr) + char(9)
+     + "INVALID" + char(9) + Kind + "\n" .
+
+  op textRefListTsv : TextRefList -> String .
+  eq textRefListTsv(textRefNil) = "" .
+  eq textRefListTsv(textRefCons(Ref, Refs)) =
+     textRefTsv(Ref) + textRefListTsv(Refs) .
+
+  *** ------------------------------------------------------------------
+  *** Direct SM83 pointer references
+  *** ------------------------------------------------------------------
+  *** The scheme is used exactly as supplied.  In particular, a bank-relative
+  *** scheme keeps its explicit bank; no hidden bank heuristic is applied.
+  op traceResolve : GBStr Nat DPointer -> DPtrResult .
+  eq traceResolve(ROM, Ptr, Scheme) = dPtrResolve(ROM, Ptr, Scheme) .
+
+  *** A SM83 d16/a16 immediate is two bytes wide.  Restricting the scheme to
+  *** width two prevents a one-byte constant from being mistaken for a pointer.
+  op traceWidthValid : GBStr DPointer -> Bool .
+  eq traceWidthValid(Bytes, Scheme) =
+     if dPtrWidth(Scheme) == 2 then gbLen(Bytes) >= 3 else false fi .
+
+  op traceOperandValid : SM83Instr DPointer -> Bool .
+  eq traceOperandValid(smInstr(File, Cpu, Bank, Bytes, Spec), Scheme) =
+     if smSpecOperand(Spec) == smD16 then traceWidthValid(Bytes, Scheme)
+     else if smSpecOperand(Spec) == smA16 and
+             smSpecFlow(Spec) == smFall then traceWidthValid(Bytes, Scheme)
+     else false fi fi .
+
+  op traceInstr : GBStr SM83Instr DPointer -> TextRefList .
+  eq traceInstr(ROM, smInstr(File, Cpu, Bank, Bytes, Spec), Scheme) =
+     if traceOperandValid(smInstr(File, Cpu, Bank, Bytes, Spec), Scheme)
+     then textRefCons(
+            textRef(File, File + 1, traceResolve(ROM, File + 1, Scheme),
+              smOperandName(smSpecOperand(Spec))), textRefNil)
+     else textRefNil fi .
+
+  op textRefAppend : TextRefList TextRefList -> TextRefList .
+  eq textRefAppend(textRefNil, Refs) = Refs .
+  eq textRefAppend(textRefCons(Ref, RestRefs), Refs) =
+     textRefCons(Ref, textRefAppend(RestRefs, Refs)) .
+
+  op traceCode : GBStr SM83Code DPointer -> TextRefList .
+  eq traceCode(ROM, smNil, Scheme) = textRefNil .
+  eq traceCode(ROM, Instr smcat RestCode, Scheme) =
+     textRefAppend(traceInstr(ROM, Instr, Scheme),
+                   traceCode(ROM, RestCode, Scheme)) .
+
+  *** ------------------------------------------------------------------
+  *** Address-provenance diagnostics
+  *** ------------------------------------------------------------------
+  *** Keep the existing candidate tracer unchanged, but offer a separate
+  *** diagnostic view for callers that need physical/CPU/bank coordinates.
+  *** The source bank is the actual mapped bank, not merely the bank context
+  *** attached to an instruction in the fixed 0000..3fff window.
+  op traceAddressInstr : GBStr SM83Instr DPointer -> String .
+  eq traceAddressInstr(ROM, smInstr(File, Cpu, Bank, Bytes, Spec), Scheme) =
+     if traceOperandValid(smInstr(File, Cpu, Bank, Bytes, Spec), Scheme)
+     then "0x" + hex8(File) + char(9) + "0x" + hex4(Cpu) + char(9) +
+          string(sm83TargetBank(Cpu, Bank), 10) + char(9) +
+          "0x" + hex8(File + 1) + char(9) +
+          daddrFields(daddrFromPtr(ROM, File + 1, Scheme)) + char(9) +
+          smOperandName(smSpecOperand(Spec)) + "\n"
+     else "" fi .
+
+  op traceCodeAddresses : GBStr SM83Code DPointer -> String .
+  eq traceCodeAddresses(ROM, smNil, Scheme) = "" .
+  eq traceCodeAddresses(ROM, Instr smcat RestCode, Scheme) =
+     traceAddressInstr(ROM, Instr, Scheme) +
+     traceCodeAddresses(ROM, RestCode, Scheme) .
+
+  op traceAddressTsvHeader : -> String .
+  eq traceAddressTsvHeader =
+     "source-file" + char(9) + "source-cpu" + char(9) + "source-bank" +
+     char(9) + "pointer-field" + char(9) + "target-file" + char(9) +
+     "target-cpu" + char(9) + "target-bank" + char(9) + "kind" + char(10) .
+
+  op traceCodeAddressTsv : GBStr SM83Code DPointer -> String .
+  eq traceCodeAddressTsv(ROM, Code, Scheme) =
+     traceAddressTsvHeader + traceCodeAddresses(ROM, Code, Scheme) .
+
+  *** Explicit pointer arrays are separate from instruction tracing.  This
+  *** path also supports the three-byte split pointer schemes.
+  op tableRefs : GBStr Nat Nat DPointer -> TextRefList .
+  eq tableRefs(ROM, Ptr, 0, Scheme) = textRefNil .
+  eq tableRefs(ROM, Ptr, s(N), Scheme) =
+     if dWidthValid(dPtrWidth(Scheme)) then
+       textRefCons(textRef(Ptr, Ptr, dPtrResolve(ROM, Ptr, Scheme),
+                           "pointer-table"),
+                   tableRefs(ROM, Ptr + dPtrWidth(Scheme), N, Scheme))
+     else textRefNil fi .
+
+  *** ------------------------------------------------------------------
+  *** Profile-aware string validation
+  *** ------------------------------------------------------------------
+  op textTokenBytes : DToken -> Nat .
+  eq textTokenBytes(Tok) = gbLen(dKey(Tok)) + dOperand(Tok) .
+
+  *** Scan the complete body while retaining gbc-dump's unknown-byte rendering.
+  *** An unknown byte consumes one byte and does not erase evidence already
+  *** seen.  A body with no font-supported literal character is not emitted.
+  op fontDecodeScan : GBStr DTable FontCodeList Bool -> Bool .
+  eq fontDecodeScan(eps, DT, Codes, Seen) = Seen .
+  eq fontDecodeScan(S, DT, Codes, Seen) =
+     if dTokenValid(S, dBest(S, DT)) == false then
+       fontDecodeScan(drop(S, 1), DT, Codes, Seen)
+     else fontDecodeScan(drop(S, textTokenBytes(dBest(S, DT))), DT, Codes,
+                         fontSeenToken(dBest(S, DT), Codes, Seen)) fi .
+
+  op textContentLength : GBStr DFormat -> Nat .
+  eq textContentLength(S, Fmt) = gbLen(dContent(S, Fmt)) .
+
+  *** Fixed records must be complete.  Terminated records must contain a
+  *** nonempty body and an actual terminator within the configured limit;
+  *** hitting MaxBytes without a terminator is not accepted as a string.
+  op fontFormatComplete : GBStr DFormat -> Bool .
+  eq fontFormatComplete(S, dFixed(N)) =
+     if N > 0 then gbLen(S) >= N else false fi .
+  eq fontFormatComplete(S, dTerminated(Terms, Limit)) =
+     if Limit > 0 then
+       if textContentLength(S, dTerminated(Terms, Limit)) > 0 then
+         if dTermLen(drop(S, textContentLength(S, dTerminated(Terms, Limit))),
+                    Terms) > 0 then
+           textContentLength(S, dTerminated(Terms, Limit)) < Limit
+         else false fi
+       else false fi
+     else false fi .
+
+  op fontStringValid : GBStr DProfile FontCodeList -> Bool .
+  eq fontStringValid(S, Profile, Codes) =
+     if dFormatValid(profileFormat(Profile)) == false then false
+     else if fontFormatComplete(S, profileFormat(Profile)) == false then false
+     else fontDecodeScan(dContent(S, profileFormat(Profile)),
+                         profileTable(Profile), Codes, false) fi fi .
+
+  op fontRowForRef : GBStr TextRef DProfile FontCodeList FontRegionList
+                     -> StringRowOption .
+  eq fontRowForRef(ROM, textRef(Source, Ptr, dptrOk(Target), Kind),
+                   Profile, Codes, Regions) =
+     if fontTargetAllowed(Regions, Target) == false then srNone
+     else if fontStringValid(drop(ROM, Target), Profile, Codes) == false
+     then srNone
+     else if fontRangeAllowed(Regions, Target,
+              dReadLength(drop(ROM, Target), profileFormat(Profile))) == false
+     then srNone
+     else srSome(drowAt(ROM, Target, profileTable(Profile),
+                        profileFormat(Profile), profileTranslations(Profile)))
+     fi fi fi .
+  eq fontRowForRef(ROM, textRef(Source, Ptr, dptrBad, Kind),
+                   Profile, Codes, Regions) = srNone .
+
+  op fontRowPrepend : StringRowOption StringRowList -> StringRowList .
+  eq fontRowPrepend(srNone, Rows) = Rows .
+  eq fontRowPrepend(srSome(Row), Rows) = srCons(Row, Rows) .
+
+  op fontStringRows : GBStr TextRefList DProfile FontCodeList FontRegionList
+                      -> StringRowList .
+  eq fontStringRows(ROM, textRefNil, Profile, Codes, Regions) = srNil .
+  eq fontStringRows(ROM, textRefCons(Ref, RestRefs), Profile, Codes, Regions) =
+     fontRowPrepend(fontRowForRef(ROM, Ref, Profile, Codes, Regions),
+                    fontStringRows(ROM, RestRefs, Profile, Codes, Regions)) .
+
+  op stringRowsTsv : StringRowList Bool -> String .
+  eq stringRowsTsv(srNil, Include) = "" .
+  eq stringRowsTsv(srCons(Row, Rows), Include) =
+     drowTsv(Row, Include) + stringRowsTsv(Rows, Include) .
+
+  *** This is intentionally the same header and row serializer as
+  *** dumpPointers/dumpRegion; no second strings.tsv format is introduced.
+  op fontStringsTsv : GBStr TextRefList DProfile FontCodeList FontRegionList
+                      Bool -> String .
+  eq fontStringsTsv(ROM, Refs, Profile, Codes, Regions, Include) =
+     tsvHeader(Include) +
+     stringRowsTsv(fontStringRows(ROM, Refs, Profile, Codes, Regions), Include) .
+
+  *** ------------------------------------------------------------------
+  *** Public bounded entry points
+  *** ------------------------------------------------------------------
+  op traceStrings : GBStr SM83Code DPointer DProfile FontCodeList
+                    FontRegionList Bool -> String .
+  eq traceStrings(ROM, Code, Scheme, Profile, Codes, Regions, Include) =
+     fontStringsTsv(ROM, traceCode(ROM, Code, Scheme), Profile, Codes,
+                    Regions, Include) .
+
+  op tracePointerTableStrings : GBStr Nat Nat DPointer DProfile FontCodeList
+                                FontRegionList Bool -> String .
+  eq tracePointerTableStrings(ROM, Ptr, Count, Scheme, Profile, Codes,
+                              Regions, Include) =
+     fontStringsTsv(ROM, tableRefs(ROM, Ptr, Count, Scheme), Profile, Codes,
+                    Regions, Include) .
+
+  *** A CFG result is an explicit, budgeted code source.  The backward step is
+  *** only the direct-reference scan above; no register dataflow is invented.
+  op traceCfgStrings : GBStr SM83Entries Nat DPointer DProfile FontCodeList
+                       FontRegionList Bool -> String .
+  eq traceCfgStrings(ROM, Entries, Count, Scheme, Profile, Codes, Regions,
+                     Include) =
+     traceStrings(ROM, smAnalysisCode(sm83AnalyzeEntries(ROM, Entries, Count)),
+                  Scheme, Profile, Codes, Regions, Include) .
+
+  *** Convenience wrappers derive the decoded alphabet from the known font.
+  op traceStringsFont : GBStr SM83Code DPointer DProfile String FontMatchList
+                        FontRegionList Bool -> String .
+  eq traceStringsFont(ROM, Code, Scheme, Profile, Bdf, Matches, Regions,
+                      Include) =
+     traceStrings(ROM, Code, Scheme, Profile,
+                  fontAllowedCodes(Bdf, Matches, Regions), Regions, Include) .
+
+  op tracePointerTableStringsFont : GBStr Nat Nat DPointer DProfile String
+                                   FontMatchList FontRegionList Bool -> String .
+  eq tracePointerTableStringsFont(ROM, Ptr, Count, Scheme, Profile, Bdf,
+                                  Matches, Regions, Include) =
+     tracePointerTableStrings(ROM, Ptr, Count, Scheme, Profile,
+                              fontAllowedCodes(Bdf, Matches, Regions), Regions,
+                              Include) .
+
+  *** Convert a classic one-byte .tbl String into the existing DProfile
+  *** representation.  DFormat and translations remain explicit game data.
+  op dprofileTbl : String DFormat DTranslation -> DProfile .
+  eq dprofileTbl(Tbl, Fmt, Trans) =
+     dprofile("tbl", dtableFrom(parseTbl(Tbl)), Fmt, Trans) .
+
+  op traceStringsTbl : GBStr SM83Code DPointer String DFormat DTranslation
+                       FontCodeList FontRegionList Bool -> String .
+  eq traceStringsTbl(ROM, Code, Scheme, Tbl, Fmt, Trans, Codes, Regions,
+                     Include) =
+     traceStrings(ROM, Code, Scheme, dprofileTbl(Tbl, Fmt, Trans), Codes,
+                  Regions, Include) .
+
+  op tracePointerTableStringsTbl : GBStr Nat Nat DPointer String DFormat
+                                   DTranslation FontCodeList FontRegionList
+                                   Bool -> String .
+  eq tracePointerTableStringsTbl(ROM, Ptr, Count, Scheme, Tbl, Fmt, Trans,
+                                 Codes, Regions, Include) =
+     tracePointerTableStrings(ROM, Ptr, Count, Scheme,
+                              dprofileTbl(Tbl, Fmt, Trans), Codes, Regions,
+                              Include) .
+
+  *** The complete font plus .tbl path for an explicit-entry CFG analysis.
+  op traceCfgStringsFontTbl : GBStr SM83Entries Nat DPointer String DFormat
+                              DTranslation String FontMatchList FontRegionList
+                              Bool -> String .
+  eq traceCfgStringsFontTbl(ROM, Entries, Count, Scheme, Tbl, Fmt, Trans, Bdf,
+                            Matches, Regions, Include) =
+     traceCfgStrings(ROM, Entries, Count, Scheme, dprofileTbl(Tbl, Fmt, Trans),
+                     fontAllowedCodes(Bdf, Matches, Regions), Regions, Include) .
+
+endfm

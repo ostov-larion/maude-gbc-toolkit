@@ -4,6 +4,7 @@
 
 load ../maude/gbc-rom-report.maude .
 load ../maude/gbc-font-scan.maude .
+load ../maude/gbc-string-scan.maude .
 
 mod ROM-IMAGE-PROOF is
   including GBC-ROM-REPORT .
@@ -251,3 +252,226 @@ search [1,1] in FONT-SCAN-TEST : goal(imageChecks) =>* proved .
 vu-narrow [1,1] in FONT-SCAN-TEST : goal(imageChecks) =>* proved .
 search [1,1] in FONT-SCAN-TEST : goal(reportChecks) =>* proved .
 vu-narrow [1,1] in FONT-SCAN-TEST : goal(reportChecks) =>* proved .
+
+*** ------------------------------------------------------------------
+*** Bounded font-guided reverse discovery and strings.tsv regression tests.
+*** ------------------------------------------------------------------
+mod STRING-SCAN-TEST is
+  including GBC-STRING-SCAN .
+
+  sort ProofState .
+  op goal : Bool -> ProofState [ctor] .
+  op proved : -> ProofState [ctor] .
+  rl [goal-true] : goal(true) => proved [narrowing] .
+
+  op stringBdf : -> String .
+  eq stringBdf =
+    "STARTFONT 2.1\n" +
+    "STARTCHAR SPACE\nENCODING 32\nBBX 8 8 0 0\nBITMAP\n" +
+    "00\n00\n00\n00\n00\n00\n00\n00\nENDCHAR\n" +
+    "STARTCHAR A\nENCODING 65\nBBX 8 8 0 0\nBITMAP\n" +
+    "00\n18\n24\n42\n42\n7E\n42\n42\nENDCHAR\n" +
+    "STARTCHAR B\nENCODING 66\nBBX 8 8 0 0\nBITMAP\n" +
+    "00\n7C\n42\n42\n7C\n42\n42\n7C\nENDCHAR\nENDFONT\n" .
+
+  *** The instruction at file offset zero points to offset 32.  The explicit
+  *** pointer table at offset eight points to the same record.  The record
+  *** uses non-ASCII bytes 80/81 for A/B to exercise .tbl decoding.
+  op stringRom : -> GBStr .
+  eq stringRom =
+     replace(replace(replace(zeros(128), 0, 3, parseHex("01 20 00")),
+                     8, 2, parseHex("20 00")),
+             32, 3, parseHex("80 81 00")) .
+  op stringCode : -> SM83Code .
+  eq stringCode =
+     smInstr(0, 0, 0, parseHex("01 20 00"), smSpecFor(1)) smcat smNil .
+  op splitStringRom : -> GBStr .
+  eq splitStringRom = replace(stringRom, 8, 3, parseHex("00 20 40")) .
+  op stringEntries : -> SM83Entries .
+  eq stringEntries = smEntry(0, 0, 0) smEntryCat smEntryNil .
+  op stringFormat : -> DFormat .
+  eq stringFormat = dTerminated(dterm(p(0), dtermNil), 16) .
+  op stringProfile : -> DProfile .
+  eq stringProfile =
+     dprofileTbl("80=A\n81=B\n", stringFormat, dtransNil) .
+  op fixedProfile : -> DProfile .
+  eq fixedProfile =
+     dprofile("fixed", dtableFrom(parseTbl("80=A\n81=B\n")), dFixed(2),
+              dtransNil) .
+  op stringCodes : -> FontCodeList .
+  eq stringCodes = fcCons(65, fcCons(66, fcCons(32, fcNil))) .
+  op stringMatches : -> FontMatchList .
+  eq stringMatches =
+     fsMatchCons(fsMatch(64, fsClass(65, 100)), fsMatchNil) .
+  op stringRegions : -> FontRegionList .
+  eq stringRegions = fsRegionCons(fsRegion(64, 1, 100), fsRegionNil) .
+  op unknownRom : -> GBStr .
+  eq unknownRom = replace(stringRom, 32, 3, parseHex("80 82 00")) .
+  op unknownOnlyRom : -> GBStr .
+  eq unknownOnlyRom = replace(stringRom, 32, 3, parseHex("82 83 00")) .
+
+  op expectedStringTsv : -> String .
+  eq expectedStringTsv =
+     "address" + char(9) + "length" + char(9) + "text" + char(10) +
+     "0x00000020" + char(9) + "3" + char(9) + "AB" + char(10) .
+  op fixedExpectedTsv : -> String .
+  eq fixedExpectedTsv =
+     "address" + char(9) + "length" + char(9) + "text" + char(10) +
+     "0x00000020" + char(9) + "2" + char(9) + "AB" + char(10) .
+  op unknownExpectedTsv : -> String .
+  eq unknownExpectedTsv =
+     "address" + char(9) + "length" + char(9) + "text" + char(10) +
+     "0x00000020" + char(9) + "3" + char(9) + "A<82>" + char(10) .
+  op headerOnly : -> String .
+  eq headerOnly = tsvHeader(false) .
+
+  op directChecks : -> Bool .
+  eq directChecks =
+     traceStrings(stringRom, stringCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, stringRegions, false) == expectedStringTsv
+     and tracePointerTableStrings(stringRom, 8, 1, dptrAbsLE(2),
+                  stringProfile, stringCodes, stringRegions, false)
+         == expectedStringTsv
+     and tracePointerTableStrings(splitStringRom, 8, 1, dptrSplitLE(0, 1),
+                  stringProfile, stringCodes, stringRegions, false)
+         == expectedStringTsv
+     and tracePointerTableStringsFont(stringRom, 8, 1, dptrAbsLE(2),
+                  stringProfile, stringBdf, stringMatches, stringRegions, false)
+         == expectedStringTsv
+     and tracePointerTableStringsTbl(stringRom, 8, 1, dptrAbsLE(2),
+                  "80=A\n81=B\n", stringFormat, dtransNil, stringCodes,
+                  stringRegions, false) == expectedStringTsv
+     and traceStrings(stringRom, stringCode, dptrAbsLE(2), fixedProfile,
+                  stringCodes, stringRegions, false) == fixedExpectedTsv .
+
+  op fontChecks : -> Bool .
+  eq fontChecks =
+     traceStringsFont(stringRom, stringCode, dptrAbsLE(2), stringProfile,
+                      stringBdf, stringMatches, stringRegions, false)
+         == expectedStringTsv
+     and traceStringsTbl(stringRom, stringCode, dptrAbsLE(2),
+                  "80=A\n81=B\n", stringFormat, dtransNil, stringCodes,
+                  stringRegions, false) == expectedStringTsv
+     and traceStrings(unknownRom, stringCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, stringRegions, false) == unknownExpectedTsv
+     and fontTargetAllowed(stringRegions, 32)
+     and fontTargetAllowed(stringRegions, 64) == false
+     and fontRegionMatches(stringRegions, stringMatches) == stringMatches
+     and fontRegionMatches(fsRegionCons(fsRegion(0, 1, 0), fsRegionNil),
+                  stringMatches) == fsMatchNil
+     and traceStringsFont(stringRom, stringCode, dptrAbsLE(2), stringProfile,
+                  stringBdf, stringMatches, fsRegionNil, false) == headerOnly .
+
+  op cfgChecks : -> Bool .
+  eq cfgChecks =
+     traceCfgStrings(stringRom, stringEntries, 1, dptrAbsLE(2), stringProfile,
+                     stringCodes, stringRegions, false) == expectedStringTsv
+     and traceCfgStringsFontTbl(stringRom, stringEntries, 1, dptrAbsLE(2),
+                  "80=A\n81=B\n", stringFormat, dtransNil, stringBdf,
+                  stringMatches, stringRegions, false) == expectedStringTsv .
+
+  op unterminatedRom : -> GBStr .
+  eq unterminatedRom =
+     replace(replace(replace(gbRepeat(1, 128), 0, 3, parseHex("01 20 00")),
+                     8, 2, parseHex("20 00")),
+             32, 3, parseHex("80 81 01")) .
+  op branchCode : -> SM83Code .
+  eq branchCode =
+     smInstr(0, 0, 0, parseHex("c3 20 00"), smSpecFor(195)) smcat smNil .
+
+  *** The record starts at 30, but its terminator at 32 lies in the font
+  *** region beginning at 32.  The complete record must be rejected.
+  op crossingRom : -> GBStr .
+  eq crossingRom =
+     replace(replace(zeros(128), 0, 3, parseHex("01 1e 00")),
+             30, 3, parseHex("80 81 00")) .
+  op crossingCode : -> SM83Code .
+  eq crossingCode =
+     smInstr(0, 0, 0, parseHex("01 1e 00"), smSpecFor(1)) smcat smNil .
+  op crossingRegions : -> FontRegionList .
+  eq crossingRegions = fsRegionCons(fsRegion(32, 1, 100), fsRegionNil) .
+
+  op rejectionChecks : -> Bool .
+  eq rejectionChecks =
+     traceStrings(stringRom, branchCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, stringRegions, false) == headerOnly
+     and traceStrings(unknownOnlyRom, stringCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, stringRegions, false) == headerOnly
+     and traceStrings(unterminatedRom, stringCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, stringRegions, false) == headerOnly
+     and traceStrings(stringRom, stringCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, fsRegionNil, false) == headerOnly
+     and traceStrings(crossingRom, crossingCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, crossingRegions, false) == headerOnly .
+
+  *** Strict fixed records preserve raw bytes and report incomplete input
+  *** explicitly instead of silently returning a shorter row.
+  op fixedRecordTable : -> DTable .
+  eq fixedRecordTable = dtableFrom(parseTbl("80=A\n81=B\n")) .
+  op fixedRecordOk : -> DFixedResult .
+  eq fixedRecordOk =
+     dFixedRecord(parseHex("80 81"), 0, 2, fixedRecordTable, dtransNil) .
+  op fixedRecordChecks : -> Bool .
+  eq fixedRecordChecks =
+     fixedRecordOk == dfixedOk(0, 2, parseHex("80 81"), "AB", "")
+     and dFixedComplete(fixedRecordOk)
+     and dFixedAddress(fixedRecordOk) == 0
+     and dFixedLength(fixedRecordOk) == 2
+     and dFixedRaw(fixedRecordOk) == parseHex("80 81")
+     and dFixedText(fixedRecordOk) == "AB"
+     and dFixedRecord(parseHex("80"), 0, 2, fixedRecordTable, dtransNil)
+         == dfixedBad(0, "truncated")
+     and dFixedRecord(parseHex("80 81"), 0, 0, fixedRecordTable, dtransNil)
+         == dfixedBad(0, "invalid-length")
+     and dFixedComplete(dfixedBad(0, "truncated")) == false
+     and dFixedError(dfixedBad(0, "truncated")) == "truncated"
+     and dFixedTranslation(dFixedRecord(parseHex("80 81"), 0, 2,
+          fixedRecordTable, dtrans(0, "first", dtransNil))) == "first" .
+
+  *** Address diagnostics retain physical, CPU, and bank coordinates for
+  *** absolute, bank-relative, and split pointers.  All input is synthetic.
+  op addressRom : -> GBStr .
+  eq addressRom = replace(zeros(16448), 16384, 3, parseHex("01 20 40")) .
+  op addressCode : -> SM83Code .
+  eq addressCode =
+     smInstr(16384, 16384, 1, parseHex("01 20 40"), smSpecFor(1)) smcat smNil .
+  op splitAddressRom : -> GBStr .
+  eq splitAddressRom = replace(zeros(16448), 8, 3, parseHex("01 20 40")) .
+  op expectedAddressTsv : -> String .
+  eq expectedAddressTsv =
+     "source-file" + char(9) + "source-cpu" + char(9) + "source-bank" +
+     char(9) + "pointer-field" + char(9) + "target-file" + char(9) +
+     "target-cpu" + char(9) + "target-bank" + char(9) + "kind" + char(10) +
+     "0x00004000" + char(9) + "0x4000" + char(9) + "1" + char(9) +
+     "0x00004001" + char(9) + "0x00004020" + char(9) + "0x4020" +
+     char(9) + "1" + char(9) + "d16" + char(10) .
+  op provenanceChecks : -> Bool .
+  eq provenanceChecks =
+     daddrFromFile(addressRom, 32) == daddrOk(32, 32, 0)
+     and daddrFromFile(addressRom, 16416) == daddrOk(16416, 16416, 1)
+     and daddrFromCpu(addressRom, 16416, 1) == daddrOk(16416, 16416, 1)
+     and daddrFromPtr(addressRom, 16385, dptrAbsLE(2))
+         == daddrOk(16416, 16416, 1)
+     and daddrFromPtr(addressRom, 16385, dptrBankLE(1, 2))
+         == daddrOk(16416, 16416, 1)
+     and daddrFromPtr(splitAddressRom, 8, dptrSplitLE(0, 1))
+         == daddrOk(16416, 16416, 1)
+     and daddrFromPtr(parseHex("01 20 40"), 1, dptrAbsLE(2)) == daddrBad
+     and daddrFromFile(addressRom, 99999) == daddrBad
+     and traceCodeAddressTsv(addressRom, addressCode, dptrBankLE(1, 2))
+         == expectedAddressTsv .
+
+endm
+
+search [1,1] in STRING-SCAN-TEST : goal(directChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(directChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(fontChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(fontChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(cfgChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(cfgChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(rejectionChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(rejectionChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(fixedRecordChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(fixedRecordChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(provenanceChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(provenanceChecks) =>* proved .

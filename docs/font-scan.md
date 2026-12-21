@@ -96,3 +96,7 @@ parity:
 cd tests
 maude rom-image-tests.maude
 ```
+
+For the bounded reverse step from these regions and matches to candidate
+strings and the existing `strings.tsv` format, see
+[string-scan.md](string-scan.md).
