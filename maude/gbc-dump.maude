@@ -69,9 +69,10 @@ fmod GBC-DUMP is
 
   *** Convert the existing one-byte Table into a dump table.  Multi-byte
   *** entries are written directly with dt(parseHex("..."), "...").
-  vars S R Key Rest : GBStr .
-  vars X Y : String .
+  vars S R Key Rest Raw : GBStr .
+  vars X Y Reason : String .
   vars N M K L A B I Count Bank Ptr Width Base Limit Stop BO AO : Nat .
+  vars File Cpu Target W : Nat .
   var Tab : Table .
   var DT DU : DTable .
   vars Tok UTok : DToken .
@@ -410,12 +411,125 @@ fmod GBC-DUMP is
         sd(dSplitAddrBE(ROM, Ptr, AO), 16384) < gbLen(ROM) .
   eq dPtrResolve(ROM, Ptr, Scheme) = dptrBad [owise] .
 
+  *** ==================================================================
+  *** 4b. Explicit physical/CPU/bank provenance
+  *** ==================================================================
+  *** A successful address retains all three coordinate systems.  In
+  *** particular, a bank-relative pointer keeps its raw CPU address and
+  *** selected bank instead of being flattened to a physical offset.
+  sort DAddressResult .
+  op daddrOk : Nat Nat Nat -> DAddressResult [ctor] .
+  op daddrBad : -> DAddressResult [ctor] .
+
+  *** Physical ROM offset -> (file, CPU, actual bank).  Bank zero is the
+  *** fixed 0000..3fff window; later banks use the 4000..7fff window.
+  op daddrFromFile : GBStr Nat -> DAddressResult .
+  ceq daddrFromFile(ROM, File) = daddrOk(File, File, 0)
+     if File < 16384 /\ File < gbLen(ROM) .
+  ceq daddrFromFile(ROM, File) =
+     daddrOk(File, 16384 + (File rem 16384), File quo 16384)
+     if File >= 16384 /\ File < gbLen(ROM) .
+  eq daddrFromFile(ROM, File) = daddrBad [owise] .
+
+  *** CPU address plus the caller-supplied mapped-bank context.  No MBC
+  *** normalization or bank guessing is performed here.
+  op daddrFromCpu : GBStr Nat Nat -> DAddressResult .
+  ceq daddrFromCpu(ROM, Cpu, Bank) = daddrOk(Cpu, Cpu, 0)
+     if Cpu < 16384 /\ Cpu < gbLen(ROM) .
+  ceq daddrFromCpu(ROM, Cpu, Bank) =
+     daddrOk(Bank * 16384 + sd(Cpu, 16384), Cpu, Bank)
+     if Cpu >= 16384 /\ Cpu < 32768 /\
+        Bank * 16384 + sd(Cpu, 16384) < gbLen(ROM) .
+  eq daddrFromCpu(ROM, Cpu, Bank) = daddrBad [owise] .
+
+  *** Resolve first with the existing pointer scheme, then retain the
+  *** scheme's address context.  Absolute/base pointers are physical;
+  *** bank/split pointers retain their explicit CPU address and bank.
+  op daddrFromResolved : GBStr Nat DPointer DPtrResult -> DAddressResult .
+  eq daddrFromResolved(ROM, Ptr, Scheme, dptrBad) = daddrBad .
+  eq daddrFromResolved(ROM, Ptr, dptrAbsLE(W), dptrOk(Target)) =
+     daddrFromFile(ROM, Target) .
+  eq daddrFromResolved(ROM, Ptr, dptrAbsBE(W), dptrOk(Target)) =
+     daddrFromFile(ROM, Target) .
+  eq daddrFromResolved(ROM, Ptr, dptrBaseLE(Base, W), dptrOk(Target)) =
+     daddrFromFile(ROM, Target) .
+  eq daddrFromResolved(ROM, Ptr, dptrBaseBE(Base, W), dptrOk(Target)) =
+     daddrFromFile(ROM, Target) .
+  eq daddrFromResolved(ROM, Ptr, dptrBankLE(B, W), dptrOk(Target)) =
+     daddrOk(Target, dPtrValue(ROM, Ptr, dptrBankLE(B, W)), B) .
+  eq daddrFromResolved(ROM, Ptr, dptrBankBE(B, W), dptrOk(Target)) =
+     daddrOk(Target, dPtrValue(ROM, Ptr, dptrBankBE(B, W)), B) .
+  eq daddrFromResolved(ROM, Ptr, dptrSplitLE(BO, AO), dptrOk(Target)) =
+     daddrOk(Target, dSplitAddrLE(ROM, Ptr, AO), dSplitBank(ROM, Ptr, BO)) .
+  eq daddrFromResolved(ROM, Ptr, dptrSplitBE(BO, AO), dptrOk(Target)) =
+     daddrOk(Target, dSplitAddrBE(ROM, Ptr, AO), dSplitBank(ROM, Ptr, BO)) .
+  eq daddrFromResolved(ROM, Ptr, Scheme, dptrOk(Target)) = daddrBad [owise] .
+
+  op daddrFromPtr : GBStr Nat DPointer -> DAddressResult .
+  eq daddrFromPtr(ROM, Ptr, Scheme) =
+     daddrFromResolved(ROM, Ptr, Scheme, dPtrResolve(ROM, Ptr, Scheme)) .
+
+  *** Three tab-separated fields for diagnostics: file, CPU, bank.  Invalid
+  *** results keep the same column count instead of disappearing silently.
+  op daddrFields : DAddressResult -> String .
+  eq daddrFields(daddrOk(File, Cpu, Bank)) =
+     "0x" + hex8(File) + char(9) + "0x" + hex4(Cpu) + char(9) +
+     string(Bank, 10) .
+  eq daddrFields(daddrBad) = "INVALID" + char(9) + "INVALID" + char(9) + "INVALID" .
+
   *** One row by direct physical address.
   op drowAt : GBStr Nat DTable DFormat DTranslation -> DumpRow .
   eq drowAt(ROM, A, DT, Fmt, Trans) =
      drow(A, dReadLength(drop(ROM, A), Fmt),
           dReadText(drop(ROM, A), DT, Fmt),
           dtransFind(Trans, A)) .
+
+  *** ==================================================================
+  *** 4c. Strict fixed-length records
+  *** ==================================================================
+  *** Unlike drowAt's deliberately best-effort view, this API distinguishes
+  *** a complete fixed record from an invalid length or a truncated ROM.
+  *** The raw encoded bytes are retained for provenance and re-encoding.
+  sort DFixedResult .
+  op dfixedOk : Nat Nat GBStr String String -> DFixedResult [ctor] .
+  op dfixedBad : Nat String -> DFixedResult [ctor] .
+
+  op dFixedRecord : GBStr Nat Nat DTable DTranslation -> DFixedResult .
+  ceq dFixedRecord(ROM, A, N, DT, Trans) =
+     dfixedOk(A, N, slice(ROM, A, N), dDecode(slice(ROM, A, N), DT),
+              dtransFind(Trans, A))
+     if N > 0 /\ A + N <= gbLen(ROM) .
+  ceq dFixedRecord(ROM, A, N, DT, Trans) = dfixedBad(A, "truncated")
+     if N > 0 /\ A + N > gbLen(ROM) .
+  eq dFixedRecord(ROM, A, N, DT, Trans) = dfixedBad(A, "invalid-length") [owise] .
+
+  op dFixedComplete : DFixedResult -> Bool .
+  eq dFixedComplete(dfixedOk(A, N, Raw, X, Y)) = true .
+  eq dFixedComplete(dfixedBad(A, Reason)) = false .
+
+  op dFixedAddress : DFixedResult -> Nat .
+  eq dFixedAddress(dfixedOk(A, N, Raw, X, Y)) = A .
+  eq dFixedAddress(dfixedBad(A, Reason)) = A .
+
+  op dFixedLength : DFixedResult -> Nat .
+  eq dFixedLength(dfixedOk(A, N, Raw, X, Y)) = N .
+  eq dFixedLength(dfixedBad(A, Reason)) = 0 .
+
+  op dFixedRaw : DFixedResult -> GBStr .
+  eq dFixedRaw(dfixedOk(A, N, Raw, X, Y)) = Raw .
+  eq dFixedRaw(dfixedBad(A, Reason)) = eps .
+
+  op dFixedText : DFixedResult -> String .
+  eq dFixedText(dfixedOk(A, N, Raw, X, Y)) = X .
+  eq dFixedText(dfixedBad(A, Reason)) = "" .
+
+  op dFixedTranslation : DFixedResult -> String .
+  eq dFixedTranslation(dfixedOk(A, N, Raw, X, Y)) = Y .
+  eq dFixedTranslation(dfixedBad(A, Reason)) = "" .
+
+  op dFixedError : DFixedResult -> String .
+  eq dFixedError(dfixedOk(A, N, Raw, X, Y)) = "" .
+  eq dFixedError(dfixedBad(A, Reason)) = Reason .
 
   *** One row through a configured pointer field.
   op drowPtrResult : GBStr Nat DPtrResult DTable DFormat DTranslation -> DumpRow .

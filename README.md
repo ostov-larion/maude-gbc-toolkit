@@ -113,6 +113,7 @@ gbc-toolkit/
 │   ├── gbc-music-profile.maude explicit music-engine profiles
 │   ├── gbc-font.maude       BDF/PSF/raw fonts and tile insertion
 │   ├── gbc-font-scan.maude  BDF-guided classifier and font-region search
+│   ├── gbc-string-scan.maude bounded font-guided string discovery and strings.tsv
 │   ├── gbc-sm83.maude       complete base/CB SM83 decoder metadata
 │   ├── gbc-cfg.maude        explicit-entry, bank-aware bounded CFG/xrefs
 │   ├── gbc-rom-image.maude  compact hex/binary ROM image source
@@ -135,7 +136,7 @@ gbc-toolkit/
     ├── opcode-coverage-tests.maude
     │                         409 search + 409 vu-narrow obligations
     ├── rom-image-tests.maude
-    │                         14 search + 14 vu-narrow obligations
+    │                         20 search + 20 vu-narrow obligations
     ├── rom-file-tests.maude  native FILE, chunk/EOF, CFG and error checks
     ├── fixtures/             synthetic `.gb`/`.gbc` binary loader fixtures
     ├── transition-counterexample-tests.maude
@@ -856,6 +857,34 @@ reduce fontScanImage(image, bdfText, 0, gbImageLen(image), 16, 90, 4, 0) .
 Это bounded candidate search, а не доказательство игрового формата шрифта.
 Подробности: [docs/font-scan.md](docs/font-scan.md).
 
+### Обратная трассировка строк и `strings.tsv`
+
+`gbc-string-scan.maude` принимает известные `FontRegionList`/`FontMatchList`,
+явный bounded `SM83Code` или CFG-entry/budget input, `.tbl`/профиль и схему
+указателя. Он рассматривает direct `d16` и fall-through `a16` operands, разрешает
+их через `DPointer`, проверяет полноту записи и использует декодированный текст
+с BDF как heuristic evidence, сохраняя unknown bytes в виде `<hh>`. Записи,
+пересекающие известную область шрифта, исключаются. Вывод использует те же
+`tsvHeader`/`drowTsv`, что и `gbc-dump.maude`.
+
+```maude
+load gbc-string-scan.maude .
+reduce traceCfgStringsFontTbl(rom, entries, 512, dptrBankLE(1, 2),
+  tblText, dTerminated(dterm(p(0), dtermNil), 256), dtransNil,
+  bdfText, matches, regions, true) .
+```
+
+Для строгих фиксированных записей доступен `dFixedRecord`: он возвращает
+`dfixedOk` с raw-байтами и decoded text либо `dfixedBad` с причиной
+`invalid-length`/`truncated`. Для диагностики указателей добавлены
+`daddrFromFile`, `daddrFromCpu`, `daddrFromPtr` и `traceCodeAddressTsv`;
+результат сохраняет физическое смещение, CPU-адрес и банк отдельно.
+
+Это bounded candidate tracing, а не полный register dataflow или доказательство
+каждой строки. Для реального дампа нужны ROM, BDF, `.tbl`, области шрифта и
+банк/указатели; synthetic fixtures не являются game-specific `strings.tsv`.
+Подробности: [docs/string-scan.md](docs/string-scan.md).
+
 ### Образцы шрифтов
 
 Внешние BDF/PSF/raw-файлы шрифтов не входят в репозиторий. Модуль
@@ -961,7 +990,7 @@ reduce dump(midiFile(parseHex("01 13 40 01 14 86 02 3c 00 00 00"))) .
   всего 117 witnesses. `tests/opcode-coverage-tests.maude` содержит 409
   `search` и 409 `vu-narrow` obligations: 20 inventory checks и 399
   exhaustive generic-base/CB opcode witnesses. `tests/rom-image-tests.maude`
-  добавляет 14 `search` и 14 `vu-narrow` compact-image/header/CFG/report/font-scan checks.
+  добавляет 20 `search` и 20 `vu-narrow` compact-image/header/CFG/report/font-scan/string-scan/fixed-record/provenance checks.
   `tests/rom-file-tests.maude` проверяет native FILE loader для `.gb`/`.gbc`,
   короткий EOF, 65,537-байтовый multi-chunk input, open/read errors и
   image-backed CFG.

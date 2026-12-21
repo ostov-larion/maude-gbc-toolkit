@@ -62,7 +62,7 @@ inferred from bytes.
 |---|---|
 | `gbc-text.maude` | `.tbl`-style character tables and codecs |
 | `gbc-romtext.maude` | explicit pointers, free-space and insertion helpers |
-| `gbc-dump.maude` | bounded token/command text dumps |
+| `gbc-dump.maude` | bounded token/command text dumps, strict fixed records, and physical/CPU/bank address provenance |
 | `gbc-gfx.maude` | basic 2bpp/4bpp tiles, palettes and ASCII art |
 | `gbc-gfx-dump.maude` | layout-independent tile/map/PNG serialization |
 | `gbc-gfx-profile.maude` | explicit graphics layouts, pointers, banks and compression |
@@ -70,6 +70,7 @@ inferred from bytes.
 | `gbc-music-profile.maude` | explicit engine command tables, rows, layouts and compression |
 | `gbc-font.maude` | BDF/PSF/raw font parsing and tile insertion |
 | `gbc-font-scan.maude` | BDF-guided nearest-neighbor tile classification and bounded font-region discovery |
+| `gbc-string-scan.maude` | bounded direct-pointer string candidates, BDF/`.tbl` validation, TSV serialization, and address-provenance diagnostics |
 | `gbc-rom-image.maude` | compact hex or native-binary ROM image with bounded byte windows |
 | `gbc-image-header.maude` | image-backed title, header fields, and chunked checksum probes |
 | `gbc-cfg-image.maude` | image-backed disassembly and explicit-entry CFG adapter |
@@ -209,7 +210,9 @@ The toolkit deliberately does not provide:
 The bounded transition module does provide an explicit MBC1 snapshot and
 selected CPU-write behavior, but it is not complete dynamic MBC1 execution.
 Any future profile or transition rule that changes a bank must preserve the
-physical/CPU/bank provenance in its output.
+physical/CPU/bank provenance in its output. `gbc-string-scan.maude` is likewise
+bounded: it scans explicit direct references and does not provide register
+value-flow, indirect jump-table recovery, or proof of game string usage.
 
 ## 6. Test conventions
 
@@ -219,8 +222,8 @@ concrete BFS `search` and direct term-to-term `vu-narrow`. Additional symbolic
 projection/branch obligations cover variable-bearing invariants. The runner
 executes 626 functional queries in each mode, 59 transition `search` plus 58
 transition `vu-narrow` obligations, 409 opcode-coverage queries in each mode,
-and 9 compact-image/header/CFG/report `search` plus 9 corresponding
-`vu-narrow` obligations. The counterexample suite adds three expected
+and 20 compact-image/header/CFG/report/font/string-scan/fixed-record/provenance
+`search` plus 20 corresponding `vu-narrow` obligations. The counterexample suite adds three expected
 no-solution checks. `tests/run-tests.sh` also exercises the native binary
 loader with `.gb` and `.gbc` fixtures, a 65,537-byte chunk/EOF file,
 open-error handling, forced read-error handling, and compact image-backed

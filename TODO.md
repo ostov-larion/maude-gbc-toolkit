@@ -24,8 +24,8 @@ Validated with the local Maude 3.5.1 engine (`3.5.1+smc`):
 tests/toolkit-tests.maude             626 search + 626 vu-narrow = 1,252 witnesses
 tests/transition-proof-tests.maude     59 search +  58 vu-narrow =   117 witnesses
 tests/opcode-coverage-tests.maude     409 search + 409 vu-narrow =   818 obligations
-tests/rom-image-tests.maude            14 search +  14 vu-narrow =    28 checks
-                                       (including BDF font-scan fixtures)
+tests/rom-image-tests.maude            20 search +  20 vu-narrow =    40 checks
+                                       (including BDF font and string-scan fixtures)
 tests/rom-file-tests.maude                                            native FILE/chunk/EOF/error/CFG checks
 tests/transition-counterexample-tests.maude                         3 expected no-solution checks
 ```
@@ -51,7 +51,7 @@ about counts.
 | 5 | Indirect-jump/value analysis | **partial foundation** | Decoder/CFG marks `JP (HL)` dynamic; transition state has registers and `smHL`, but no abstract value-set or provenance analysis. | Add an abstract domain for register/flag/stack/bank values, transfer functions, jump-table recovery, call-target sets, join/widening, and sound unknown-target reporting. |
 | 6 | Evidence-based code/data separation | **absent** | The toolkit requires explicit seeds/ranges and intentionally does not infer global code/data boundaries. | Define evidence records and a conservative classifier that combines explicit entries, CFG reachability, references, bank state, data consumers, compression/text signatures, and negative evidence without silently converting hypotheses into facts. |
 | 7 | Data/compression analyzers | **baseline / partial** | Explicit graphics/music compression profiles, bounded dumps, pointer/layout helpers, and raw/RLE/LZSS profile primitives exist. `gbc-font-scan.maude` adds bounded BDF-guided nearest-neighbor candidate discovery for native 2bpp font tiles. | Add game-independent candidate discovery plus profile validation, decompression bounds, malformed-stream diagnostics, cross-reference provenance, and corpus-tested game-specific analyzers. |
-| 8 | Text-engine analysis | **baseline / partial** | `.tbl` codecs, pointer/string helpers, bounded token/command dumps, and explicit terminator/profile support exist. | Model command operands, multi-byte terminators, MTE expansion, banked pointer tables, text call sites, automatic candidate discovery, and per-game engine control flow with tests. |
+| 8 | Text-engine analysis | **baseline / partial** | `.tbl` codecs, pointer/string helpers, bounded token/command dumps, and explicit terminator/profile support exist. `gbc-string-scan.maude` adds bounded font-guided direct-pointer and pointer-table candidate tracing with heuristic BDF/`.tbl` evidence and existing TSV output (including `<hh>` unknown bytes), but not full register dataflow or proof of game string usage. | Model command operands, multi-byte terminators, MTE expansion, banked pointer tables, text call sites, complete reverse value analysis, and per-game engine control flow with tests and corpus validation. |
 | 9 | Full audio-engine modeling | **baseline / partial** | APU register/event/MIDI baseline and explicit engine profiles for command tables, channels, pointers, loops, and compression exist. | Model a complete selected engine's runtime state: channel scheduling, tempo/ticks, instruments/waves/noise, effects, loops/calls/returns, hardware writes, bank switching, and validated rendering or trace comparison. |
 
 ## Work packages
@@ -121,6 +121,11 @@ about counts.
 
 ### P3 — data, text, and audio engines
 
+- [x] Add a bounded font-guided direct-pointer candidate tracer with explicit
+      code/pointer evidence, heuristic BDF/`.tbl` evidence, font-region
+      exclusion, the existing strings TSV serializer, strict fixed-record
+      results, and physical/CPU/bank diagnostics. This is not complete dataflow
+      or automatic game-engine discovery.
 - [ ] Add candidate scanners that emit hypotheses rather than selecting a
       profile automatically.
 - [ ] Extend compression profiles with stream validation, decoded-size limits,
@@ -139,8 +144,8 @@ about counts.
       `docs/sm83.md`, `docs/rom-analysis-workflow.md`, and this file aligned
       with the actual test counts and module surface; the current transition
       snapshot is 59 search plus 58 vu-narrow obligations, plus the
-      409+409 opcode-coverage and 9+9 compact-image/header/CFG/report
-      obligations. The runner also covers native FILE binary loading,
+      409+409 opcode-coverage and 20+20 compact-image/header/CFG/report/font/
+      string-scan/fixed-record/provenance obligations. The runner also covers native FILE binary loading,
       chunk/EOF behavior, errors, and image-backed CFG/report observations.
 - [ ] Update the transition-model document whenever a new opcode, hardware
       component, or proof fixture is added.
