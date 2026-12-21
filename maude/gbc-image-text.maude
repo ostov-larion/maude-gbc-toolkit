@@ -1,0 +1,268 @@
+******************************************************************************
+***
+***  GBC TOOLKIT  --  gbc-image-text.maude
+***
+***  Bounded candidate discovery directly on a compact GBImage.
+***
+***  This is the image-backed counterpart of the exploratory raw-text scans:
+***  it never materializes a whole-ROM GBStr.  Every candidate is read through
+***  a bounded window, decoded with an explicit DProfile, and checked with the
+***  existing font/profile evidence rules from gbc-string-scan.  Unknown bytes
+***  remain visible as <hh>; no charset or record layout is invented here.
+***
+***  Start and Limit describe a half-open byte range [Start, Start + Limit).
+***  MaxBytes bounds each window, MaxSteps bounds scanner iterations (candidate
+***  offsets), and MaxRows bounds the emitted candidates.  A zero byte, step, or
+***  row budget produces only the TSV header.  The scanner uses a literal table
+***  token as an anchor, so arbitrary code bytes are not decoded
+***  as text merely because they occur in the ROM.  Candidates are discoveries,
+***  not proof of string usage or completeness.
+***
+******************************************************************************
+
+load gbc-string-scan.maude .
+load gbc-rom-image.maude .
+
+fmod GBC-IMAGE-TEXT is
+  protecting GBC-STRING-SCAN .
+  protecting GBC-ROM-IMAGE .
+
+  sort GBImageScanStep .
+  op gstep : Nat String -> GBImageScanStep [ctor] .
+
+  var Image Mask : GBImage .
+  var S Raw Key : GBStr .
+  var Profile : DProfile .
+  var Codes : FontCodeList .
+  var Regions : FontRegionList .
+  var DT : DTable .
+  var Fmt : DFormat .
+  var Terms : DTerms .
+  var Trans : DTranslation .
+  var Row : DumpRow .
+  var Include : Bool .
+  vars Start Limit Offset End MaxBytes MaxRows MaxSteps Steps Rows N K A B Prefix : Nat .
+  vars X Y Reason Text : String .
+  var Next : Nat .
+
+  *** ------------------------------------------------------------------
+  *** Bounded image windows
+  *** ------------------------------------------------------------------
+  op gbImageMinNat : Nat Nat -> Nat .
+  eq gbImageMinNat(N, A) = if N < A then N else A fi .
+
+  op gbImageRegionEnd : GBImage Nat Nat -> Nat .
+  eq gbImageRegionEnd(Image, Start, Limit) =
+     gbImageMinNat(gbImageLen(Image), Start + Limit) .
+
+  *** The countdown is both the byte budget and the recursion bound.  The
+  *** region check prevents a window from crossing Start + Limit.
+  op gbImageWindowGo : GBImage Nat Nat Nat -> GBStr .
+  eq gbImageWindowGo(Image, Offset, End, 0) = eps .
+  ceq gbImageWindowGo(Image, Offset, End, s(N)) =
+      p(gbImageAt(Image, Offset))
+      ∙ gbImageWindowGo(Image, Offset + 1, End, N)
+    if Offset < End .
+  eq gbImageWindowGo(Image, Offset, End, s(N)) = eps [owise] .
+
+  op gbImageWindow : GBImage Nat Nat Nat Nat -> GBStr .
+  eq gbImageWindow(Image, Start, Limit, Offset, MaxBytes) =
+     if Offset < Start or
+        Offset >= gbImageRegionEnd(Image, Start, Limit) then
+       eps
+     else
+       gbImageWindowGo(Image, Offset, gbImageRegionEnd(Image, Start, Limit),
+                       MaxBytes) fi .
+
+  *** ------------------------------------------------------------------
+  *** Strict bounded record reads
+  *** ------------------------------------------------------------------
+  op gbImageRecordAt : GBImage Nat Nat Nat Nat DTable DFormat DTranslation
+                       -> DFixedResult .
+  eq gbImageRecordAt(Image, Start, Limit, A, MaxBytes, DT, Fmt, Trans) =
+     if dFormatValid(Fmt) == false then dfixedBad(A, "invalid-format")
+     else if A < Start or
+             A >= gbImageRegionEnd(Image, Start, Limit) then
+       dfixedBad(A, "empty-region")
+     else
+       dRecordOk(A, gbImageWindow(Image, Start, Limit, A, MaxBytes),
+                 DT, Fmt, Trans) fi fi .
+
+  *** Convert an already bounded record to the existing optional row type.
+  *** fontStringValid retains the same complete-record and font-evidence
+  *** semantics as the flat pointer tracer.  The range check includes the
+  *** prefix, body, and terminator, just as in fontRowForRef.
+  op gbImageRowFromResult : Nat DFixedResult DProfile FontCodeList
+                            FontRegionList -> StringRowOption .
+  eq gbImageRowFromResult(A, dfixedOk(A, N, Raw, X, Y), Profile, Codes,
+                          Regions) =
+     if N > 0 then
+       if fontTargetAllowed(Regions, A) == false then srNone
+       else if fontRangeAllowed(Regions, A, N) == false then srNone
+       else if fontStringValid(Raw, Profile, Codes) == false then srNone
+       else srSome(drow(A, N, X, Y)) fi fi fi
+     else srNone fi .
+  eq gbImageRowFromResult(A, dfixedBad(B, Reason), Profile, Codes, Regions) =
+     srNone .
+
+  op gbImageRowFromWindow : Nat GBStr DProfile FontCodeList FontRegionList
+                            -> StringRowOption .
+  eq gbImageRowFromWindow(A, S, Profile, Codes, Regions) =
+     if dFormatValid(profileFormat(Profile)) == false then srNone
+     else if fontTargetAllowed(Regions, A) == false then srNone
+     else
+       gbImageRowFromResult(A,
+         dRecordOk(A, S, profileTable(Profile), profileFormat(Profile),
+                   profileTranslations(Profile)), Profile, Codes, Regions) fi fi .
+
+  op gbImageRowOptionTsv : StringRowOption Bool -> String .
+  eq gbImageRowOptionTsv(srNone, Include) = "" .
+  eq gbImageRowOptionTsv(srSome(Row), Include) = drowTsv(Row, Include) .
+
+  op gbImageRowTsv : GBImage Nat Nat Nat Nat DProfile FontCodeList
+                     FontRegionList Bool -> String .
+  eq gbImageRowTsv(Image, Start, Limit, A, MaxBytes, Profile, Codes, Regions,
+                   Include) =
+     gbImageRowOptionTsv(
+       gbImageRowFromResult(A,
+         gbImageRecordAt(Image, Start, Limit, A, MaxBytes,
+                         profileTable(Profile), profileFormat(Profile),
+                         profileTranslations(Profile)), Profile, Codes, Regions),
+       Include) .
+
+  *** ------------------------------------------------------------------
+  *** Anchored discovery scan
+  *** ------------------------------------------------------------------
+  *** Build a 256-byte lookup image once per scan.  Looking up a byte in this
+  *** mask avoids walking the complete DTable for every ROM byte.  The mask
+  *** contains only first bytes of literal tokens; it is not an encoding map.
+  op gbImageTableHasFirst : Nat DTable -> Bool .
+  eq gbImageTableHasFirst(N, dtnil) = false .
+  eq gbImageTableHasFirst(N, dt(Key, X) dcat DT) =
+     if gbLen(Key) > 0 and at(Key, 0) == N then true
+     else gbImageTableHasFirst(N, DT) fi .
+  eq gbImageTableHasFirst(N, dctrl(Key, K, X) dcat DT) =
+     if gbLen(Key) > 0 and at(Key, 0) == N then true
+     else gbImageTableHasFirst(N, DT) fi .
+
+  op gbImageMaskBit : Nat DTable -> String .
+  eq gbImageMaskBit(N, DT) =
+     if gbImageTableHasFirst(N, DT) then "01" else "00" fi .
+
+  op gbImageMaskHexGo : Nat DTable -> String .
+  eq gbImageMaskHexGo(N, DT) =
+     if N >= 256 then ""
+     else gbImageMaskBit(N, DT) + gbImageMaskHexGo(N + 1, DT) fi .
+
+  op gbImageTableMask : DTable -> GBImage .
+  eq gbImageTableMask(DT) = gbImageFromHex(gbImageMaskHexGo(0, DT)) .
+
+  op gbImageAnchor : GBStr DTable -> Bool .
+  eq gbImageAnchor(S, DT) =
+     dTokenValid(S, dBest(S, DT)) and dIsControl(dBest(S, DT)) == false .
+
+  *** Prefixes are skipped only for anchoring; dRecordOk still checks the
+  *** complete prefix and body.  This lets a raw scan discover a prefixed
+  *** record without treating its header bytes as text-table entries.
+  op gbImageAnchorFormat : GBStr DFormat DTable -> Bool .
+  eq gbImageAnchorFormat(S, dFixed(N), DT) = gbImageAnchor(S, DT) .
+  eq gbImageAnchorFormat(S, dTerminated(Terms, N), DT) =
+     gbImageAnchor(S, DT) .
+  eq gbImageAnchorFormat(S, dPrefixed(Prefix, Fmt), DT) =
+     if gbLen(S) >= Prefix then
+       gbImageAnchorFormat(drop(S, Prefix), Fmt, DT)
+     else false fi .
+  eq gbImageAnchorFormat(S, Fmt, DT) = false [owise] .
+
+  op gbImageAnchorByteFormat : GBImage GBImage Nat Nat DFormat -> Bool .
+  eq gbImageAnchorByteFormat(Image, Mask, Offset, End, dFixed(N)) =
+     if Offset < End then
+       gbImageAt(Mask, gbImageAt(Image, Offset)) == 1
+     else false fi .
+  eq gbImageAnchorByteFormat(Image, Mask, Offset, End, dTerminated(Terms, N)) =
+     if Offset < End then
+       gbImageAt(Mask, gbImageAt(Image, Offset)) == 1
+     else false fi .
+  eq gbImageAnchorByteFormat(Image, Mask, Offset, End,
+                             dPrefixed(Prefix, Fmt)) =
+     if Offset + Prefix <= End then
+       gbImageAnchorByteFormat(Image, Mask, Offset + Prefix, End, Fmt)
+     else false fi .
+  eq gbImageAnchorByteFormat(Image, Mask, Offset, End, Fmt) = false [owise] .
+
+  op gbImageScanStepRow : Nat StringRowOption Bool -> GBImageScanStep .
+  eq gbImageScanStepRow(Offset, srNone, Include) = gstep(Offset + 1, "") .
+  eq gbImageScanStepRow(Offset, srSome(drow(A, N, X, Y)), Include) =
+     if N > 0 then gstep(Offset + N, drowTsv(drow(A, N, X, Y), Include))
+     else gstep(Offset + 1, "") fi .
+
+  op gbImageScanStepWindow : Nat GBStr DProfile FontCodeList FontRegionList
+                             Bool -> GBImageScanStep .
+  eq gbImageScanStepWindow(Offset, S, Profile, Codes, Regions, Include) =
+     if gbImageAnchorFormat(S, profileFormat(Profile),
+                            profileTable(Profile)) == false then
+       gstep(Offset + 1, "")
+     else
+       gbImageScanStepRow(Offset,
+         gbImageRowFromWindow(Offset, S, Profile, Codes, Regions), Include) fi .
+
+  op gbImageScanStep : GBImage Nat Nat Nat Nat GBImage DProfile FontCodeList
+                       FontRegionList Bool -> GBImageScanStep .
+  eq gbImageScanStep(Image, Start, Limit, Offset, MaxBytes, Mask, Profile,
+                     Codes, Regions, Include) =
+     if gbImageAnchorByteFormat(Image, Mask, Offset,
+                                gbImageRegionEnd(Image, Start, Limit),
+                                profileFormat(Profile)) == false then
+       gstep(Offset + 1, "")
+     else if fontTargetAllowed(Regions, Offset) == false then
+       gstep(Offset + 1, "")
+     else
+       gbImageScanStepWindow(Offset,
+         gbImageWindow(Image, Start, Limit, Offset, MaxBytes),
+         Profile, Codes, Regions, Include) fi fi .
+
+  op gbImageScanGo : GBImage Nat Nat Nat Nat GBImage DProfile FontCodeList
+                     FontRegionList Bool Nat Nat -> String .
+  eq gbImageScanGo(Image, Start, Limit, Offset, MaxBytes, Mask, Profile, Codes,
+                   Regions, Include, 0, Rows) = "" .
+  ceq gbImageScanGo(Image, Start, Limit, Offset, MaxBytes, Mask, Profile, Codes,
+                    Regions, Include, Steps, Rows) =
+      gbImageScanGoStep(
+        gbImageScanStep(Image, Start, Limit, Offset, MaxBytes, Mask, Profile,
+                        Codes, Regions, Include),
+        Image, Start, Limit, MaxBytes, Mask, Profile, Codes, Regions, Include,
+        Steps, Rows)
+    if Steps > 0 /\ Rows > 0 /\ Offset < gbImageRegionEnd(Image, Start, Limit) .
+  eq gbImageScanGo(Image, Start, Limit, Offset, MaxBytes, Mask, Profile, Codes,
+                   Regions, Include, Steps, Rows) = "" [owise] .
+
+  op gbImageScanGoStep : GBImageScanStep GBImage Nat Nat Nat GBImage DProfile
+                         FontCodeList FontRegionList Bool Nat Nat -> String .
+  eq gbImageScanGoStep(gstep(Next, Text), Image, Start, Limit, MaxBytes, Mask,
+                       Profile, Codes, Regions, Include, Steps, Rows) =
+     if Text == "" then
+       gbImageScanGo(Image, Start, Limit, Next, MaxBytes, Mask, Profile, Codes,
+                     Regions, Include, sd(Steps, 1), Rows)
+     else
+       Text + gbImageScanGo(Image, Start, Limit, Next, MaxBytes, Mask, Profile,
+                            Codes, Regions, Include, sd(Steps, 1),
+                            sd(Rows, 1)) fi .
+
+  *** Public bounded discovery entry point.  MaxSteps counts scanner iterations
+  *** at candidate offsets.  MaxRows is a separate hard output budget.  Neither
+  *** skipped bytes nor mask construction consumes the row budget.
+  op gbImageScan : GBImage Nat Nat Nat Nat DProfile FontCodeList FontRegionList
+                   Bool Nat -> String .
+  eq gbImageScan(Image, Start, Limit, MaxBytes, MaxSteps, Profile, Codes,
+                 Regions, Include, MaxRows) =
+     if MaxBytes == 0 or MaxSteps == 0 or MaxRows == 0 or
+        Codes == fcNil or Regions == fsRegionNil or
+        Start >= gbImageRegionEnd(Image, Start, Limit) then
+       tsvHeader(Include)
+     else
+       tsvHeader(Include) +
+       gbImageScanGo(Image, Start, Limit, Start, MaxBytes,
+                     gbImageTableMask(profileTable(Profile)), Profile, Codes,
+                     Regions, Include, MaxSteps, MaxRows) fi .
+
+endfm
