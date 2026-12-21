@@ -90,6 +90,63 @@ An invalid or truncated input is `dfixedBad(file, reason)`, with reason
 without treating a short read as a complete string. The existing `dReadLength`
 and `drowAt` behavior is intentionally unchanged for compatibility.
 
+### Prefixed records and bounded strict reads
+
+Some text engines put a font selector or other header before the actual text.
+`dPrefixed(Prefix, BodyFormat)` describes that layout without game-specific
+assumptions:
+
+```maude
+reduce dReadLength(bytes,
+  dPrefixed(2, dTerminated(dterm(p(0), dtermNil), 256))) .
+```
+
+The prefix is included in the encoded length and in `dfixedOk` raw bytes, but
+is not decoded as text. The body format has its own limit; the prefix does not
+consume that limit. For example, a two-byte prefix followed by `80 81 00`
+has length five and decodes to `AB` with a table containing `80=A` and `81=B`.
+
+`dRecordAt(rom, start, stop, table, format, translations)` is the strict,
+region-bounded counterpart to `drowAt`. The region is the half-open physical
+interval `[start, stop)`, intersected with the actual ROM. It returns
+`dfixedOk` only when the complete record, including its prefix and terminator,
+is available inside that interval. Otherwise it returns `dfixedBad` with
+`invalid-format`, `empty-region`, or `incomplete`. In particular, a terminator
+just beyond `stop` cannot make an otherwise truncated record complete.
+Structural completeness permits an empty terminated payload; font-guided
+string tracing additionally rejects empty or font-unsupported bodies as noise.
+
+`regionBytes` and `drowAtRegion` expose the bounded view for callers that
+need the existing best-effort TSV behavior. `dumpRegion` now uses that view
+for every read, so sequential records cannot consume bytes from the next
+region. Call `dRecordAt` when incomplete records must be rejected rather
+than rendered best-effort.
+
+### Grouped and strided pointer tables
+
+A flat pointer array reads consecutive pointer fields. Many text engines
+instead store several language/record pointers in fixed-size groups. Use
+`dumpPointersStrided` for that layout:
+
+```maude
+reduce dumpPointersStrided(
+  rom, firstGroup, groupCount, slot, stride, dptrBankLE(1, 2),
+  table, format, translations, false) .
+```
+
+`firstGroup` is the physical offset of the first group, `groupCount` is the
+number of groups, `slot` is the pointer's byte offset within each group, and
+`stride` is the complete group size. The pointer field must fit inside the
+group; an invalid layout emits only the TSV header. The pointer scheme may be
+absolute, base-relative, bank-relative, or split. Bank and CPU provenance is
+resolved by the existing `DPointer` implementation.
+
+The string-scanning counterparts are `tableRefsStrided`,
+`tracePointerTableStringsStrided`, and
+`tracePointerTableStringsStridedFont`. They preserve the actual pointer-field
+address as the source location and apply the same font/profile checks as flat
+pointer tables.
+
 ### Address provenance
 
 `daddrFromFile`, `daddrFromCpu`, and `daddrFromPtr` return
@@ -151,8 +208,9 @@ address	length	text	translation
 ```
 
 `address` is the physical file offset as `0x` plus eight hexadecimal digits.
-`length` counts encoded bytes, including the terminator when the format has
-one. Text escapes tabs, newlines, carriage returns, and backslashes. Unknown
+`length` counts encoded bytes, including a `dPrefixed` header and the
+terminator when the format has one; decoded text excludes both. Text escapes
+tabs, newlines, carriage returns, and backslashes. Unknown
 bytes remain visible as `<hh>` when the record has font evidence; a body with
 no font-supported literal character is rejected. The optional translation
 column is controlled by the final Boolean argument.
@@ -173,7 +231,8 @@ known font regions, and explicit code/pointer or CFG inputs.
 The synthetic fixtures are in `tests/rom-image-tests.maude`. They cover direct
 and table pointers, custom `.tbl` byte mappings, CFG input, font-region
 rejection, unknown-byte preservation and unknown-only rejection, missing
-terminators, exact TSV output, strict fixed-record completeness, and
+terminators, exact TSV output, strict fixed-record completeness, prefixed
+headers, bounded regions, absolute/bank-relative strided pointer tables, and
 physical/CPU/bank provenance:
 
 ```sh

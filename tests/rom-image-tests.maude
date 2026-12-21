@@ -309,6 +309,8 @@ mod STRING-SCAN-TEST is
   eq unknownRom = replace(stringRom, 32, 3, parseHex("80 82 00")) .
   op unknownOnlyRom : -> GBStr .
   eq unknownOnlyRom = replace(stringRom, 32, 3, parseHex("82 83 00")) .
+  op emptyStringRom : -> GBStr .
+  eq emptyStringRom = replace(stringRom, 32, 3, parseHex("00 00 00")) .
 
   op expectedStringTsv : -> String .
   eq expectedStringTsv =
@@ -397,6 +399,8 @@ mod STRING-SCAN-TEST is
                   stringCodes, stringRegions, false) == headerOnly
      and traceStrings(unknownOnlyRom, stringCode, dptrAbsLE(2), stringProfile,
                   stringCodes, stringRegions, false) == headerOnly
+     and traceStrings(emptyStringRom, stringCode, dptrAbsLE(2), stringProfile,
+                  stringCodes, stringRegions, false) == headerOnly
      and traceStrings(unterminatedRom, stringCode, dptrAbsLE(2), stringProfile,
                   stringCodes, stringRegions, false) == headerOnly
      and traceStrings(stringRom, stringCode, dptrAbsLE(2), stringProfile,
@@ -461,6 +465,113 @@ mod STRING-SCAN-TEST is
      and traceCodeAddressTsv(addressRom, addressCode, dptrBankLE(1, 2))
          == expectedAddressTsv .
 
+  *** A two-byte prefix models a font/header selector without treating those
+  *** bytes as printable text.  The body still has its own explicit limit.
+  op prefixedFormat : -> DFormat .
+  eq prefixedFormat = dPrefixed(2, stringFormat) .
+  op prefixedRom : -> GBStr .
+  eq prefixedRom = parseHex("05 aa 80 81 00 42 42") .
+  op prefixedProfile : -> DProfile .
+  eq prefixedProfile =
+     dprofile("prefixed", fixedRecordTable, prefixedFormat, dtransNil) .
+  op prefixedChecks : -> Bool .
+  eq prefixedChecks =
+     dFormatValid(prefixedFormat) == true
+     and dReadLength(prefixedRom, prefixedFormat) == 5
+     and dReadText(prefixedRom, fixedRecordTable, prefixedFormat) == "AB"
+     and dRecordAt(prefixedRom, 0, 5, fixedRecordTable, prefixedFormat,
+                   dtransNil) ==
+       dfixedOk(0, 5, parseHex("05 aa 80 81 00"), "AB", "")
+     and dRecordAt(prefixedRom, 0, 4, fixedRecordTable, prefixedFormat,
+                   dtransNil) == dfixedBad(0, "incomplete")
+     and dRecordAt(prefixedRom, 0, 6, fixedRecordTable, prefixedFormat,
+                   dtransNil) ==
+       dfixedOk(0, 5, parseHex("05 aa 80 81 00"), "AB", "")
+     and dRecordAt(parseHex("80"), 0, 1, fixedRecordTable, dFixed(2),
+                   dtransNil) == dfixedBad(0, "incomplete")
+     and dRecordAt(stringRom, 32, 34, fixedRecordTable, stringFormat,
+                   dtransNil) == dfixedBad(32, "incomplete")
+     and dRecordAt(stringRom, 32, 35, fixedRecordTable, dFixed(0),
+                   dtransNil) == dfixedBad(32, "invalid-format")
+     and regionBytes(prefixedRom, 0, 4) == parseHex("05 aa 80 81") .
+
+  *** A multi-byte terminator must fit in the bounded region as a whole.
+  op multiTermFormat : -> DFormat .
+  eq multiTermFormat =
+     dTerminated(dterm(parseHex("00 00"), dtermNil), 3) .
+  op multiTermRom : -> GBStr .
+  eq multiTermRom = parseHex("80 00 00") .
+  op emptyTermRom : -> GBStr .
+  eq emptyTermRom = parseHex("00 00") .
+  op truncatedRegionTsv : -> String .
+  eq truncatedRegionTsv =
+     "address" + char(9) + "length" + char(9) + "text" + char(10) +
+     "0x00000000" + char(9) + "2" + char(9) + "A<00>" + char(10) .
+  op completeRegionTsv : -> String .
+  eq completeRegionTsv =
+     "address" + char(9) + "length" + char(9) + "text" + char(10) +
+     "0x00000000" + char(9) + "3" + char(9) + "A" + char(10) .
+  op multiTermChecks : -> Bool .
+  eq multiTermChecks =
+     dFormatComplete(multiTermRom, multiTermFormat) == true
+     and dRecordAt(multiTermRom, 0, 2, fixedRecordTable, multiTermFormat,
+                   dtransNil) == dfixedBad(0, "incomplete")
+     and dRecordAt(multiTermRom, 0, 3, fixedRecordTable, multiTermFormat,
+                   dtransNil) ==
+       dfixedOk(0, 3, parseHex("80 00 00"), "A", "")
+     and dumpRegion(multiTermRom, 0, 2, fixedRecordTable, multiTermFormat,
+                    dtransNil, false) == truncatedRegionTsv
+     and dumpRegion(multiTermRom, 0, 3, fixedRecordTable, multiTermFormat,
+                    dtransNil, false) == completeRegionTsv
+     and dRecordAt(emptyTermRom, 0, 2, fixedRecordTable, multiTermFormat,
+                   dtransNil) ==
+       dfixedOk(0, 2, parseHex("00 00"), "", "") .
+
+  *** Three six-byte groups carry a two-byte pointer at slot two.  The
+  *** pointers select offsets 32 and 64; the other bytes are not pointers.
+  op stridedRom : -> GBStr .
+  eq stridedRom =
+     replace(replace(replace(replace(replace(zeros(160),
+                       8, 6, parseHex("aa bb 20 00 cc dd")),
+                       14, 6, parseHex("ee ff 40 00 11 22")),
+                       20, 6, parseHex("33 44 20 00 55 66")),
+                       32, 2, parseHex("80 81")),
+                       64, 2, parseHex("81 80")) .
+  op bankedStridedRom : -> GBStr .
+  eq bankedStridedRom =
+     replace(replace(addressRom, 8, 6, parseHex("aa bb 20 40 cc dd")),
+             16416, 2, parseHex("80 81")) .
+  op bankedStridedExpectedTsv : -> String .
+  eq bankedStridedExpectedTsv =
+     "address" + char(9) + "length" + char(9) + "text" + char(10) +
+     "0x00004020" + char(9) + "2" + char(9) + "AB" + char(10) .
+  op stridedRegions : -> FontRegionList .
+  eq stridedRegions = fsRegionCons(fsRegion(96, 1, 100), fsRegionNil) .
+  op stridedExpectedTsv : -> String .
+  eq stridedExpectedTsv =
+     "address" + char(9) + "length" + char(9) + "text" + char(10) +
+     "0x00000020" + char(9) + "2" + char(9) + "AB" + char(10) +
+     "0x00000040" + char(9) + "2" + char(9) + "BA" + char(10) +
+     "0x00000020" + char(9) + "2" + char(9) + "AB" + char(10) .
+  op stridedChecks : -> Bool .
+  eq stridedChecks =
+     dStridedValid(6, 2, dptrAbsLE(2)) == true
+     and dStridedValid(3, 2, dptrAbsLE(2)) == false
+     and dumpPointersStrided(stridedRom, 8, 3, 2, 6, dptrAbsLE(2),
+          fixedRecordTable, dFixed(2), dtransNil, false)
+         == stridedExpectedTsv
+     and tracePointerTableStringsStrided(stridedRom, 8, 3, 2, 6,
+          dptrAbsLE(2), fixedProfile, stringCodes, stridedRegions, false)
+         == stridedExpectedTsv
+     and tracePointerTableStringsStridedFont(stridedRom, 8, 3, 2, 6,
+          dptrAbsLE(2), fixedProfile, stringBdf, stringMatches,
+          stridedRegions, false) == stridedExpectedTsv
+     and dumpPointersStrided(bankedStridedRom, 8, 1, 2, 6, dptrBankLE(1, 2),
+          fixedRecordTable, dFixed(2), dtransNil, false)
+         == bankedStridedExpectedTsv
+     and dumpPointersStrided(stridedRom, 8, 3, 2, 3, dptrAbsLE(2),
+          fixedRecordTable, dFixed(2), dtransNil, false) == headerOnly .
+
 endm
 
 search [1,1] in STRING-SCAN-TEST : goal(directChecks) =>* proved .
@@ -475,3 +586,9 @@ search [1,1] in STRING-SCAN-TEST : goal(fixedRecordChecks) =>* proved .
 vu-narrow [1,1] in STRING-SCAN-TEST : goal(fixedRecordChecks) =>* proved .
 search [1,1] in STRING-SCAN-TEST : goal(provenanceChecks) =>* proved .
 vu-narrow [1,1] in STRING-SCAN-TEST : goal(provenanceChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(prefixedChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(prefixedChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(multiTermChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(multiTermChecks) =>* proved .
+search [1,1] in STRING-SCAN-TEST : goal(stridedChecks) =>* proved .
+vu-narrow [1,1] in STRING-SCAN-TEST : goal(stridedChecks) =>* proved .

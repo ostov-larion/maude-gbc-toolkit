@@ -71,8 +71,8 @@ fmod GBC-DUMP is
   *** entries are written directly with dt(parseHex("..."), "...").
   vars S R Key Rest Raw : GBStr .
   vars X Y Reason : String .
-  vars N M K L A B I Count Bank Ptr Width Base Limit Stop BO AO : Nat .
-  vars File Cpu Target W : Nat .
+  vars N M K L A B I Count Bank Ptr Width Base Limit Stop BO AO Prefix : Nat .
+  vars File Cpu Target W Slot Stride : Nat .
   var Tab : Table .
   var DT DU : DTable .
   vars Tok UTok : DToken .
@@ -164,6 +164,13 @@ fmod GBC-DUMP is
   op dTerminated : DTerms Nat -> DFormat [ctor] .
   op dFixed : Nat -> DFormat [ctor] .
 
+  *** dPrefixed(Prefix, Body): skip a fixed header/font prefix before the
+  *** body.  Prefix bytes are included in the encoded record length and raw
+  *** bytes, but are not decoded as text.  The body limit applies to the body,
+  *** not to the prefix.  This models records such as font-byte + six-byte
+  *** header + terminated text without hard-coding a game-specific layout.
+  op dPrefixed : Nat DFormat -> DFormat [ctor] .
+
   op dread : GBStr -> DRead [ctor] .
   op dReadBody : DRead -> GBStr .
   eq dReadBody(dread(S)) = S .
@@ -188,10 +195,14 @@ fmod GBC-DUMP is
   eq dContent(S, dFixed(N)) = take(S, N) .
   eq dContent(S, dTerminated(Terms, Limit)) =
      dReadBody(dScan(S, Terms, Limit)) .
+  eq dContent(S, dPrefixed(Prefix, Fmt)) =
+     dContent(drop(S, Prefix), Fmt) .
 
   *** Number of encoded bytes consumed by one record. For a terminated
   *** format the terminator itself is included; for a missing terminator the
-  *** consumed length is the available content up to MaxBytes.
+  *** consumed length is the available content up to MaxBytes.  A prefix is
+  *** counted only when all of its bytes are available; a short read never
+  *** invents missing header bytes.
   op dTerminatedLength : GBStr DTerms Nat -> Nat .
   ceq dTerminatedLength(S, Terms, Limit) =
      gbLen(dContent(S, dTerminated(Terms, Limit))) +
@@ -205,6 +216,9 @@ fmod GBC-DUMP is
   eq dReadLength(S, dFixed(N)) = gbLen(take(S, N)) .
   eq dReadLength(S, dTerminated(Terms, Limit)) =
      dTerminatedLength(S, Terms, Limit) .
+  eq dReadLength(S, dPrefixed(Prefix, Fmt)) =
+     if gbLen(S) < Prefix then gbLen(S)
+     else Prefix + dReadLength(drop(S, Prefix), Fmt) fi .
 
   op dReadText : GBStr DTable DFormat -> String .
   eq dReadText(S, DT, Fmt) = dDecode(dContent(S, Fmt), DT) .
@@ -212,7 +226,45 @@ fmod GBC-DUMP is
   op dFormatValid : DFormat -> Bool .
   ceq dFormatValid(dFixed(N)) = true if N > 0 .
   ceq dFormatValid(dTerminated(Terms, Limit)) = true if Limit > 0 .
+  eq dFormatValid(dPrefixed(Prefix, Fmt)) = dFormatValid(Fmt) .
   eq dFormatValid(Fmt) = false [owise] .
+
+  *** Strict completeness for an already bounded byte string.  Unlike
+  *** dReadLength, this does not turn a short fixed record or a missing
+  *** terminator into a seemingly valid row.  The string may contain bytes
+  *** after the record; only the record prefix is consumed by dReadLength.
+  op dFormatComplete : GBStr DFormat -> Bool .
+  eq dFormatComplete(S, dFixed(N)) =
+     if N > 0 then gbLen(S) >= N else false fi .
+  eq dFormatComplete(S, dTerminated(Terms, Limit)) =
+     if Limit > 0 then
+       if dTermLen(drop(S, gbLen(dContent(S, dTerminated(Terms, Limit)))),
+                   Terms) > 0 then
+         gbLen(dContent(S, dTerminated(Terms, Limit))) < Limit
+       else false fi
+     else false fi .
+  eq dFormatComplete(S, dPrefixed(Prefix, Fmt)) =
+     if gbLen(S) >= Prefix then
+       dFormatComplete(drop(S, Prefix), Fmt)
+     else false fi .
+  eq dFormatComplete(S, Fmt) = false [owise] .
+
+  *** Region bound helpers.  A region is a half-open physical interval
+  *** [A, Stop), intersected with the actual ROM.  In particular, a record
+  *** at the end of a region can never consume bytes belonging to the next
+  *** region merely because they are present later in the ROM image.
+  op regionAvailable : GBStr Nat Nat -> Nat .
+  ceq regionAvailable(ROM, A, Stop) = 0 if A >= Stop .
+  ceq regionAvailable(ROM, A, Stop) = 0
+     if A < Stop /\ A >= gbLen(ROM) .
+  ceq regionAvailable(ROM, A, Stop) = sd(Stop, A)
+     if A < Stop /\ A < gbLen(ROM) /\ Stop <= gbLen(ROM) .
+  ceq regionAvailable(ROM, A, Stop) = sd(gbLen(ROM), A)
+     if A < Stop /\ A < gbLen(ROM) /\ Stop > gbLen(ROM) .
+
+  op regionBytes : GBStr Nat Nat -> GBStr .
+  eq regionBytes(ROM, A, Stop) =
+     slice(ROM, A, regionAvailable(ROM, A, Stop)) .
 
   *** ==================================================================
   *** 3. Optional translations and TSV rows
@@ -305,6 +357,16 @@ fmod GBC-DUMP is
   op dWidthValid : Nat -> Bool .
   ceq dWidthValid(N) = true if N > 0 /\ N <= 4 .
   eq dWidthValid(N) = false [owise] .
+
+  *** A strided table has Count groups of Stride bytes.  Slot is the byte
+  *** offset of one pointer within a group; the complete pointer field must
+  *** fit in that group.  This supports, for example, five two-byte language
+  *** pointers in a ten-byte group without flattening the table.
+  op dStridedValid : Nat Nat DPointer -> Bool .
+  ceq dStridedValid(Stride, Slot, Scheme) = true
+     if dWidthValid(dPtrWidth(Scheme)) /\
+        Slot + dPtrWidth(Scheme) <= Stride .
+  eq dStridedValid(Stride, Slot, Scheme) = false [owise] .
 
   op dFieldValid : GBStr Nat Nat -> Bool .
   ceq dFieldValid(ROM, Ptr, Width) = true
@@ -531,6 +593,28 @@ fmod GBC-DUMP is
   eq dFixedError(dfixedOk(A, N, Raw, X, Y)) = "" .
   eq dFixedError(dfixedBad(A, Reason)) = Reason .
 
+  *** Strict record read inside a half-open physical region.  The result
+  *** retains the complete raw record (including any dPrefixed header), or
+  *** reports why it is not complete.  This is the safe counterpart to the
+  *** deliberately best-effort drowAt/dumpRegion APIs.
+  op dRecordOk : Nat GBStr DTable DFormat DTranslation -> DFixedResult .
+  ceq dRecordOk(A, S, DT, Fmt, Trans) =
+     dfixedOk(A, dReadLength(S, Fmt), take(S, dReadLength(S, Fmt)),
+              dReadText(S, DT, Fmt), dtransFind(Trans, A))
+     if dFormatComplete(S, Fmt) .
+  eq dRecordOk(A, S, DT, Fmt, Trans) = dfixedBad(A, "incomplete") [owise] .
+
+  op dRecordAt : GBStr Nat Nat DTable DFormat DTranslation -> DFixedResult .
+  ceq dRecordAt(ROM, A, Stop, DT, Fmt, Trans) = dfixedBad(A, "invalid-format")
+     if dFormatValid(Fmt) == false .
+  ceq dRecordAt(ROM, A, Stop, DT, Fmt, Trans) = dfixedBad(A, "empty-region")
+     if dFormatValid(Fmt) /\ A >= Stop .
+  ceq dRecordAt(ROM, A, Stop, DT, Fmt, Trans) = dfixedBad(A, "incomplete")
+     if dFormatValid(Fmt) /\ A < Stop /\
+        dFormatComplete(regionBytes(ROM, A, Stop), Fmt) == false .
+  eq dRecordAt(ROM, A, Stop, DT, Fmt, Trans) =
+     dRecordOk(A, regionBytes(ROM, A, Stop), DT, Fmt, Trans) [owise] .
+
   *** One row through a configured pointer field.
   op drowPtrResult : GBStr Nat DPtrResult DTable DFormat DTranslation -> DumpRow .
   eq drowPtrResult(ROM, Ptr, dptrOk(A), DT, Fmt, Trans) =
@@ -555,19 +639,54 @@ fmod GBC-DUMP is
      tsvHeader(Include) +
      drowsPtr(ROM, Ptr, 0, Count, Scheme, DT, Fmt, Trans, Include) .
 
+  *** Strided/grouped pointer tables.  Ptr is the first group, Count is the
+  *** number of groups, Slot is the pointer's byte offset in each group, and
+  *** Stride is the group size in bytes.  The pointer width and slot are
+  *** checked before any rows are emitted; an invalid layout returns only
+  *** the TSV header rather than silently reading overlapping fields.
+  op drowsPtrStrided : GBStr Nat Nat Nat Nat Nat DPointer DTable DFormat
+                       DTranslation Bool -> String .
+  eq drowsPtrStrided(ROM, Ptr, Slot, I, 0, Stride, Scheme,
+                     DT, Fmt, Trans, Include) = "" .
+  eq drowsPtrStrided(ROM, Ptr, Slot, I, s(Count), Stride, Scheme,
+                     DT, Fmt, Trans, Include) =
+     if dStridedValid(Stride, Slot, Scheme) then
+       drowTsv(drowPtr(ROM, Ptr + Slot + I * Stride, Scheme,
+                       DT, Fmt, Trans), Include) +
+       drowsPtrStrided(ROM, Ptr, Slot, s(I), Count, Stride, Scheme,
+                       DT, Fmt, Trans, Include)
+     else "" fi .
+
+  op dumpPointersStrided : GBStr Nat Nat Nat Nat DPointer DTable DFormat
+                           DTranslation Bool -> String .
+  eq dumpPointersStrided(ROM, Ptr, Count, Slot, Stride, Scheme,
+                         DT, Fmt, Trans, Include) =
+     tsvHeader(Include) +
+     drowsPtrStrided(ROM, Ptr, Slot, 0, Count, Stride, Scheme,
+                     DT, Fmt, Trans, Include) .
+
   *** Sequential region dump.  It is intentionally separate from pointer
-  *** traversal: a region must already be known to contain records.
+  *** traversal: a region must already be known to contain records.  Reads
+  *** are bounded by Stop; use dRecordAt when incomplete records must be
+  *** rejected rather than rendered best-effort.
+  op drowAtRegion : GBStr Nat Nat DTable DFormat DTranslation -> DumpRow .
+  eq drowAtRegion(ROM, A, Stop, DT, Fmt, Trans) =
+     drow(A, dReadLength(regionBytes(ROM, A, Stop), Fmt),
+          dReadText(regionBytes(ROM, A, Stop), DT, Fmt),
+          dtransFind(Trans, A)) .
+
   op drowsRegion : GBStr Nat Nat DTable DFormat DTranslation Bool -> String .
   ceq drowsRegion(ROM, A, Stop, DT, Fmt, Trans, Include) = ""
      if A >= Stop .
   ceq drowsRegion(ROM, A, Stop, DT, Fmt, Trans, Include) = ""
-     if A < Stop /\ dReadLength(drop(ROM, A), Fmt) == 0 .
+     if A < Stop /\
+        dReadLength(regionBytes(ROM, A, Stop), Fmt) == 0 .
   ceq drowsRegion(ROM, A, Stop, DT, Fmt, Trans, Include) =
-     drowTsv(drowAt(ROM, A, DT, Fmt, Trans), Include) +
+     drowTsv(drowAtRegion(ROM, A, Stop, DT, Fmt, Trans), Include) +
      drowsRegion(ROM,
-                 A + dReadLength(drop(ROM, A), Fmt), Stop,
+                 A + dReadLength(regionBytes(ROM, A, Stop), Fmt), Stop,
                  DT, Fmt, Trans, Include)
-     if A < Stop /\ dReadLength(drop(ROM, A), Fmt) > 0 .
+     if A < Stop /\ dReadLength(regionBytes(ROM, A, Stop), Fmt) > 0 .
 
   op dumpRegion : GBStr Nat Nat DTable DFormat DTranslation Bool -> String .
   eq dumpRegion(ROM, A, Stop, DT, Fmt, Trans, Include) =
@@ -584,5 +703,13 @@ fmod GBC-DUMP is
   eq dumpProfilePointers(ROM, Ptr, Count, Scheme, Profile, Include) =
      dumpPointers(ROM, Ptr, Count, Scheme, profileTable(Profile),
                   profileFormat(Profile), profileTranslations(Profile), Include) .
+
+  op dumpProfilePointersStrided : GBStr Nat Nat Nat Nat DPointer DProfile
+                                  Bool -> String .
+  eq dumpProfilePointersStrided(ROM, Ptr, Count, Slot, Stride, Scheme,
+                                Profile, Include) =
+     dumpPointersStrided(ROM, Ptr, Count, Slot, Stride, Scheme,
+                         profileTable(Profile), profileFormat(Profile),
+                         profileTranslations(Profile), Include) .
 
 endfm

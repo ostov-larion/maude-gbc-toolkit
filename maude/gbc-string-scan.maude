@@ -87,7 +87,7 @@ fmod GBC-STRING-SCAN is
   var Terms : DTerms .
   var Seen Include : Bool .
   var Entries : SM83Entries .
-  vars File Cpu Bank Ptr Source Target Offset Count N : Nat .
+  vars File Cpu Bank Ptr Source Target Offset Count N Slot Stride : Nat .
   vars CodeValue Score Limit Start Tiles Sum : Nat .
 
   *** ------------------------------------------------------------------
@@ -296,6 +296,18 @@ fmod GBC-STRING-SCAN is
                    tableRefs(ROM, Ptr + dPtrWidth(Scheme), N, Scheme))
      else textRefNil fi .
 
+  *** Grouped pointer arrays use the same provenance as flat arrays, but
+  *** retain the explicit slot and stride.  The field address is the actual
+  *** pointer location, not the beginning of its group.
+  op tableRefsStrided : GBStr Nat Nat Nat Nat DPointer -> TextRefList .
+  eq tableRefsStrided(ROM, Ptr, Slot, 0, Stride, Scheme) = textRefNil .
+  eq tableRefsStrided(ROM, Ptr, Slot, s(N), Stride, Scheme) =
+     if dStridedValid(Stride, Slot, Scheme) then
+       textRefCons(textRef(Ptr + Slot, Ptr + Slot,
+                           dPtrResolve(ROM, Ptr + Slot, Scheme), "pointer-table"),
+                   tableRefsStrided(ROM, Ptr + Stride, Slot, N, Stride, Scheme))
+     else textRefNil fi .
+
   *** ------------------------------------------------------------------
   *** Profile-aware string validation
   *** ------------------------------------------------------------------
@@ -319,18 +331,11 @@ fmod GBC-STRING-SCAN is
   *** Fixed records must be complete.  Terminated records must contain a
   *** nonempty body and an actual terminator within the configured limit;
   *** hitting MaxBytes without a terminator is not accepted as a string.
+  *** dFormatComplete is shared with gbc-dump so prefixed records have the
+  *** same strict semantics in both APIs.
   op fontFormatComplete : GBStr DFormat -> Bool .
-  eq fontFormatComplete(S, dFixed(N)) =
-     if N > 0 then gbLen(S) >= N else false fi .
-  eq fontFormatComplete(S, dTerminated(Terms, Limit)) =
-     if Limit > 0 then
-       if textContentLength(S, dTerminated(Terms, Limit)) > 0 then
-         if dTermLen(drop(S, textContentLength(S, dTerminated(Terms, Limit))),
-                    Terms) > 0 then
-           textContentLength(S, dTerminated(Terms, Limit)) < Limit
-         else false fi
-       else false fi
-     else false fi .
+  eq fontFormatComplete(S, Fmt) =
+     dFormatComplete(S, Fmt) and (textContentLength(S, Fmt) > 0) .
 
   op fontStringValid : GBStr DProfile FontCodeList -> Bool .
   eq fontStringValid(S, Profile, Codes) =
@@ -395,6 +400,14 @@ fmod GBC-STRING-SCAN is
      fontStringsTsv(ROM, tableRefs(ROM, Ptr, Count, Scheme), Profile, Codes,
                     Regions, Include) .
 
+  op tracePointerTableStringsStrided : GBStr Nat Nat Nat Nat DPointer DProfile
+                                       FontCodeList FontRegionList Bool -> String .
+  eq tracePointerTableStringsStrided(ROM, Ptr, Count, Slot, Stride, Scheme,
+                                     Profile, Codes, Regions, Include) =
+     fontStringsTsv(ROM,
+                    tableRefsStrided(ROM, Ptr, Slot, Count, Stride, Scheme),
+                    Profile, Codes, Regions, Include) .
+
   *** A CFG result is an explicit, budgeted code source.  The backward step is
   *** only the direct-reference scan above; no register dataflow is invented.
   op traceCfgStrings : GBStr SM83Entries Nat DPointer DProfile FontCodeList
@@ -419,6 +432,17 @@ fmod GBC-STRING-SCAN is
      tracePointerTableStrings(ROM, Ptr, Count, Scheme, Profile,
                               fontAllowedCodes(Bdf, Matches, Regions), Regions,
                               Include) .
+
+  op tracePointerTableStringsStridedFont :
+     GBStr Nat Nat Nat Nat DPointer DProfile String FontMatchList
+     FontRegionList Bool -> String .
+  eq tracePointerTableStringsStridedFont(ROM, Ptr, Count, Slot, Stride, Scheme,
+                                         Profile, Bdf, Matches, Regions,
+                                         Include) =
+     tracePointerTableStringsStrided(ROM, Ptr, Count, Slot, Stride, Scheme,
+                                     Profile,
+                                     fontAllowedCodes(Bdf, Matches, Regions),
+                                     Regions, Include) .
 
   *** Convert a classic one-byte .tbl String into the existing DProfile
   *** representation.  DFormat and translations remain explicit game data.
